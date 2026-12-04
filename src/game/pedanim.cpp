@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+#include "engine/hash.h"
 #include "game/animstore.h"
 #include "mem/mem.h"
 
@@ -36,7 +37,7 @@ static int findSlot(const Set& s, uint32_t h) {
 	return -1;
 }
 
-static bool play(Slot& sl, const mdl::Model* skel, const char* name) {
+static bool play(Slot& sl, const anim::Skeleton* skel, const char* name) {
 	const int b = pedBlock();
 	if (!skel || !animstore::hasClip(b, name)) return false;
 	animstore::Clip* c = animstore::acquire(b, name);
@@ -49,12 +50,12 @@ static bool play(Slot& sl, const mdl::Model* skel, const char* name) {
 	return false;
 }
 
-void pose(Set& s, const mdl::Model* skel, const cj::Clip* clips, int n, int dt60) {
+void pose(Set& s, const anim::Skeleton* skel, const cj::Clip* clips, int n, int dt60) {
 	uint8_t keep[SLOTS] = {};
 	for (int i = 0; i < n; i++) {
 		const cj::Clip& c = clips[i];
 		if (!c.name || c.weight <= 0.0f) continue;
-		const uint32_t h = ds::fnv1a(c.name);
+		const uint32_t h = sa_hash::fnv1a(c.name);
 		int k = findSlot(s, h);
 		if (k < 0) {
 			for (int j = 0; j < SLOTS && k < 0; j++)
@@ -89,26 +90,26 @@ void pose(Set& s, const mdl::Model* skel, const cj::Clip* clips, int n, int dt60
 }
 
 float phase(const Set& s, const char* name) {
-	const int k = findSlot(s, ds::fnv1a(name));
+	const int k = findSlot(s, sa_hash::fnv1a(name));
 	return k < 0 ? -1.0f : anim::phase(s.slots[k].anim);
 }
 
 bool ended(const Set& s, const char* name) {
-	const int k = findSlot(s, ds::fnv1a(name));
+	const int k = findSlot(s, sa_hash::fnv1a(name));
 	if (k < 0) return false;
 	const anim::Player& p = s.slots[k].anim;
 	return !p.loop && p.time >= p.duration;
 }
 
-bool playing(const Set& s, const char* name) { return findSlot(s, ds::fnv1a(name)) >= 0; }
+bool playing(const Set& s, const char* name) { return findSlot(s, sa_hash::fnv1a(name)) >= 0; }
 
 int time(const Set& s, const char* name) {
-	const int k = findSlot(s, ds::fnv1a(name));
+	const int k = findSlot(s, sa_hash::fnv1a(name));
 	return k < 0 ? -1 : (int)s.slots[k].anim.time;
 }
 
 // cj::advance: weighted root deltas, the end key closes a looping seam
-void advance(Set& s, const mdl::Model* skel, int dt60) {
+void advance(Set& s, const anim::Skeleton* skel, int dt60) {
 	s.rootX = s.rootY = 0.0f;
 	if (!skel) return;
 	float dx = 0, dy = 0, wsum = 0;
@@ -136,7 +137,7 @@ void advance(Set& s, const mdl::Model* skel, int dt60) {
 	s.rootY = dy / 4096.0f;
 }
 
-void evaluate(Set& s, const mdl::Model* skel, s32* world) {
+void evaluate(Set& s, const anim::Skeleton* skel, s32* world) {
 	mem::Scratch scratch;
 	anim::Local* locals = (anim::Local*)scratch.alloc(sizeof(anim::Local) * SLOTS * skel->numBones);
 	const anim::Local* ptrs[SLOTS];
@@ -155,10 +156,10 @@ void evaluate(Set& s, const mdl::Model* skel, s32* world) {
 }
 
 static Set* s_cur;
-static const mdl::Model* s_curSkel;
+static const anim::Skeleton* s_curSkel;
 static int s_curDt = 1;
 
-void bind(Set* s, const mdl::Model* skel, int dt60) {
+void bind(Set* s, const anim::Skeleton* skel, int dt60) {
 	s_cur = s;
 	s_curSkel = skel;
 	s_curDt = dt60;

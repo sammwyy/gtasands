@@ -1,0 +1,96 @@
+<!doctype html>
+<meta charset="utf-8">
+<pre id="result">running</pre>
+<div id="release"></div><a id="release-rom"></a><pre id="changelog"></pre>
+<p class="intro"></p><div id="folder-status"></div>
+<input id="folder"><button id="handling-button" hidden></button><input id="handling">
+<details id="manual-options"></details><input id="rom">
+<select id="variant"><option value="nds">DS</option></select><input id="converted">
+<div id="package-status"></div><div id="progress-panel" hidden>
+    <progress id="progress"></progress><span id="total-percent"></span>
+    <progress id="total-progress" max="1" value="0"></progress>
+</div>
+<button id="directory"></button><button id="converted-directory"></button>
+<button id="export" disabled></button>
+<script type="module">
+const required = ['models/gta3.img', 'models/gta_int.img', 'anim/anim.img',
+    'data/gta.dat', 'text/american.gxt'];
+const tree = {children: new Map()};
+for (const path of required) {
+    let parent = tree;
+    const parts = path.split('/');
+    for (const part of parts.slice(0, -1)) {
+        if (!parent.children.has(part)) parent.children.set(part, {children: new Map()});
+        parent = parent.children.get(part);
+    }
+    parent.children.set(parts.at(-1), {file: new File([path], parts.at(-1))});
+}
+const directory = node => ({
+    kind: 'directory',
+    async *entries() {
+        for (const [name, child] of node.children)
+            yield [name, child.file ? {kind: 'file', getFile: async () => child.file} :
+                directory(child)];
+    }
+});
+window.showDirectoryPicker = async () => directory(tree);
+window.showSaveFilePicker = async () => {
+    const chunks = [];
+    return {createWritable: async () => ({
+        write: async bytes => chunks.push(bytes.slice()),
+        close: async () => {
+            const bytes = new Uint8Array(await new Blob(chunks).arrayBuffer());
+            const view = new DataView(bytes.buffer);
+            const record = bytes.length - 98;
+            if (view.getUint32(record, true) !== 0x06064b50)
+                throw new Error('Missing ZIP64 record.');
+            const count = Number(view.getBigUint64(record + 32, true));
+            let offset = Number(view.getBigUint64(record + 48, true));
+            const names = [];
+            for (let i = 0; i < count; i++) {
+                if (view.getUint32(offset, true) !== 0x02014b50)
+                    throw new Error('Invalid ZIP64 directory.');
+                const length = view.getUint16(offset + 28, true);
+                names.push(new TextDecoder().decode(bytes.subarray(offset + 46,
+                    offset + 46 + length)));
+                offset += 46 + length + view.getUint16(offset + 30, true);
+            }
+            window.__result = {names, size: bytes.length};
+        },
+        abort: async () => {window.__result = {error: 'aborted'};}
+    })};
+};
+const nativeFetch = window.fetch.bind(window);
+window.fetch = (url, options) => typeof url === 'string' &&
+    url.includes('api.github.com/repos/sammwyy/gtasands/releases/latest') ?
+    Promise.resolve(new Response(null, {status: 404})) :
+    nativeFetch(url === './profiles.json' ? '/web/profiles.json' : url, options);
+await import('/web/installer.mjs');
+const pause = () => new Promise(resolve => setTimeout(resolve, 50));
+const status = document.querySelector('#result');
+try {
+    for (let i = 0; i < 200 && document.querySelector('#variant').options.length !== 4; i++)
+        await pause();
+    const select = document.querySelector('#variant');
+    if (select.options.length !== 4) throw new Error('Target profiles were not loaded.');
+    select.value = 'linux';
+    select.dispatchEvent(new Event('change'));
+    document.querySelector('#directory').click();
+    for (let i = 0; i < 200 &&
+        !document.querySelector('#folder-status').textContent.includes('Installation found'); i++)
+        await pause();
+    if (document.querySelector('#export').disabled)
+        throw new Error(document.querySelector('#folder-status').textContent);
+    document.querySelector('#export').click();
+    for (let i = 0; i < 200 && !window.__result; i++) await pause();
+    if (!window.__result || window.__result.error)
+        throw new Error(document.querySelector('#package-status').textContent);
+    if (!required.every(path => window.__result.names.includes(`game/${path}`)) ||
+        !window.__result.names.includes('README.txt'))
+        throw new Error('Missing original assets in the archive.');
+    status.textContent = JSON.stringify({report: document.querySelector('#package-status').textContent,
+        entries: window.__result.names.length, size: window.__result.size});
+} catch (error) {
+    status.textContent = `ERROR ${error.stack}`;
+}
+</script>

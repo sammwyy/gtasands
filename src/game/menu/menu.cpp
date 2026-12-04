@@ -302,12 +302,12 @@ void CMenuManager::startNewGame() {
 void CMenuManager::userInput() {
 	const input::State& in = input::get();
 	if (m_nCurrentScreen == SCREEN_MAP) {
-		if (in.down & KEY_B) {
+		if (in.down & input::SECONDARY) {
 			sfx::back();
 			switchToNewScreen(SCREEN_GO_BACK);
 			return;
 		}
-		if (in.down & KEY_X) {
+		if (in.down & input::JUMP) {
 			if (m_mapFull) {
 				closeGlobalMap();
 				m_mapFull = false;
@@ -320,13 +320,13 @@ void CMenuManager::userInput() {
 		u8 types[radar::MAP_TYPE_COUNT];
 		const int count = radar::legendTypes(m_mapX, m_mapY, m_mapFull, types, radar::MAP_TYPE_COUNT);
 		const int pages = std::max(1, (count + LEGEND_ROWS - 1) / LEGEND_ROWS);
-		if (in.down & KEY_L) m_legendPage = (m_legendPage + pages - 1) % pages;
-		if (in.down & KEY_R) m_legendPage = (m_legendPage + 1) % pages;
+		if (in.down & input::WALK) m_legendPage = (m_legendPage + pages - 1) % pages;
+		if (in.down & input::AIM) m_legendPage = (m_legendPage + 1) % pages;
 		const float step = m_mapFull ? 50.0f : 12.0f;
-		if (in.held & KEY_LEFT) m_mapX -= step;
-		if (in.held & KEY_RIGHT) m_mapX += step;
-		if (in.held & KEY_UP) m_mapY += step;
-		if (in.held & KEY_DOWN) m_mapY -= step;
+		if (in.held & input::LEFT) m_mapX -= step;
+		if (in.held & input::RIGHT) m_mapX += step;
+		if (in.held & input::UP) m_mapY += step;
+		if (in.held & input::DOWN) m_mapY -= step;
 		if (in.touching) {
 			if (m_mapFull) {
 				if (in.touchX >= 44 && in.touchX < 212 && in.touchY < 168) {
@@ -349,17 +349,17 @@ void CMenuManager::userInput() {
 	int8_t sliderMove = 0;
 
 	if (getNumberOfMenuOptions() > 1) {
-		if (in.down & KEY_DOWN) bDown = true;
-		else if (in.down & KEY_UP) bUp = true;
+		if (in.down & input::DOWN) bDown = true;
+		else if (in.down & input::UP) bUp = true;
 	}
-	if (in.down & KEY_A) bEnter = true;
-	if ((in.down & KEY_B) && !contains(mainMenu, (eMenuScreen)m_nCurrentScreen)) bExit = true;
+	if (in.down & input::PRIMARY) bEnter = true;
+	if ((in.down & input::SECONDARY) && !contains(mainMenu, (eMenuScreen)m_nCurrentScreen)) bExit = true;
 	if (bDown || bUp || bEnter) bExit = false;
 
 	static uint32_t lastMove;
 	uint32_t now = timing::vblanks();
-	int dir = (in.held & KEY_LEFT) ? -1 : (in.held & KEY_RIGHT) ? 1 : 0;
-	if (dir && (now - lastMove > 14 || in.down & (KEY_LEFT | KEY_RIGHT))) {
+	int dir = (in.held & input::LEFT) ? -1 : (in.held & input::RIGHT) ? 1 : 0;
+	if (dir && (now - lastMove > 14 || in.down & (input::LEFT | input::RIGHT))) {
 		auto act = aScreens[m_nCurrentScreen].m_aItems[m_nCurrentScreenItem].m_nActionType;
 		if (contains(sliderActions, act) || act == MENU_ACTION_STAT ||
 		    aScreens[m_nCurrentScreen].m_aItems[m_nCurrentScreenItem].m_nType == TI_OPTION) {

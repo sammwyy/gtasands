@@ -1,45 +1,39 @@
 #include "game/waterlevel.h"
 
 #include <math.h>
-#include <nds.h>
 
-#include "game/debugopts.h"
-#include "game/timecycle.h"
 #include "game/vehicledata.h"
-#include "hud/hud.h"
 #include "mem/mem.h"
+#include "platform/log.h"
 
 namespace water {
 
 static constexpr int32_t MAP_CU = 3000 * 128;
-static constexpr int WATER_POLY_ID = 22;
-
-struct Box { int32_t x0, y0, x1, y1; };   // cu
-static ds::WaterPoly* s_poly;
-static Box* s_box;
+static vehdata::WaterPolygon* s_poly;
+static Bounds* s_box;
 static int s_count;
 static bool s_tried;
 static int s_last;
 
 bool available() {
 	if (s_tried) return s_poly != nullptr;
-	const ds::VehHeader* h = vehdata::header();
-	if (!h) return false;
+	const int waterCount = vehdata::waterCount();
+	if (!vehdata::ready()) return false;
 	s_tried = true;
-	if (!h->numWater) return false;
-	s_poly = (ds::WaterPoly*)mem::alloc(sizeof(ds::WaterPoly) * h->numWater, mem::TAG_WORLD);
-	s_box = (Box*)mem::alloc(sizeof(Box) * h->numWater, mem::TAG_WORLD);
-	if (!s_poly || !s_box || !vehdata::readAt(h->waterOffset, s_poly, sizeof(ds::WaterPoly) * h->numWater)) {
+	if (!waterCount) return false;
+	s_poly = (vehdata::WaterPolygon*)mem::alloc(sizeof(vehdata::WaterPolygon) * waterCount, mem::TAG_WORLD);
+	s_box = (Bounds*)mem::alloc(sizeof(Bounds) * waterCount, mem::TAG_WORLD);
+	if (!s_poly || !s_box || !vehdata::readWater(s_poly, waterCount)) {
 		mem::free(s_poly);
 		mem::free(s_box);
 		s_poly = nullptr;
-		hud::log("\x1b[33mwater table read failed\x1b[39m");
+		logging::message("\x1b[33mwater table read failed\x1b[39m");
 		return false;
 	}
-	s_count = h->numWater;
+	s_count = waterCount;
 	for (int i = 0; i < s_count; i++) {
-		const ds::WaterPoly& p = s_poly[i];
-		Box& b = s_box[i];
+		const vehdata::WaterPolygon& p = s_poly[i];
+		Bounds& b = s_box[i];
 		b = { INT32_MAX, INT32_MAX, INT32_MIN, INT32_MIN };
 		for (int k = 0; k < p.numVerts; k++) {
 			const int32_t x = p.x[k] * 128, y = p.y[k] * 128;
@@ -49,15 +43,22 @@ bool available() {
 			if (y > b.y1) b.y1 = y;
 		}
 	}
-	hud::log("water: %d polygons", s_count);
+	logging::message("water: %d polygons", s_count);
 	return true;
 }
 
+const vehdata::WaterPolygon* polygons(int& count) {
+	count = s_count;
+	return s_poly;
+}
+
+const Bounds* bounds() { return s_box; }
+
 // z (cu) inside polygon i, or false
 static bool inside(int i, int32_t x, int32_t y, int32_t& z) {
-	const Box& b = s_box[i];
+	const Bounds& b = s_box[i];
 	if (x < b.x0 || x > b.x1 || y < b.y0 || y > b.y1) return false;
-	const ds::WaterPoly& p = s_poly[i];
+	const vehdata::WaterPolygon& p = s_poly[i];
 	if (p.numVerts == 4) {
 		// grid quad: 0 (x0, y0), 1 (x1, y0), 2 (x0, y1), 3 (x1, y1): bilinear
 		const int32_t w = b.x1 - b.x0, h = b.y1 - b.y0;
@@ -100,7 +101,7 @@ bool nearest(float x, float y, float& wx, float& wy, float& wz) {
 	float best = 1e12f;
 	for (int i = 0; i < s_count; i++) {
 		if (!(s_poly[i].flags & 1)) continue;
-		const Box& b = s_box[i];
+		const Bounds& b = s_box[i];
 		// nearest point of the box, then its middle if the box is small
 		const float cx = (float)(b.x0 + b.x1) * (0.5f / 128.0f), cy = (float)(b.y0 + b.y1) * (0.5f / 128.0f);
 		const float px = fminf(fmaxf(x, (float)b.x0 / 128.0f + 6.0f), (float)b.x1 / 128.0f - 6.0f);
@@ -115,49 +116,6 @@ bool nearest(float x, float y, float& wx, float& wy, float& wz) {
 		}
 	}
 	return best < 1e12f;
-}
-
-void draw(float ox, float oy, float oz, float ex, float ey) {
-	if (!dbg::opts.water || !available()) return;
-	const timecycle::Colours& tc = timecycle::current();
-	const int32_t view = (dbg::opts.fogView + 20) * 128;
-	const int32_t cx = (int32_t)(ex * 128.0f), cy = (int32_t)(ey * 128.0f);
-	int alpha = tc.waterA >> 3;
-	if (alpha < 12) alpha = 12;
-	if (alpha > 26) alpha = 26;
-	bool begun = false;
-	for (int i = 0; i < s_count; i++) {
-		const ds::WaterPoly& p = s_poly[i];
-		const Box& b = s_box[i];
-		if (!(p.flags & 1) || b.x1 < cx - view || b.x0 > cx + view || b.y1 < cy - view || b.y0 > cy + view) continue;
-		if (!begun) {
-			begun = true;
-			glPushMatrix();
-			glScalef(32.0f, 32.0f, 32.0f);   // v16 is +-8: 1 unit = 32 m covers the view square
-			glPolyFmt(POLY_ALPHA(alpha) | POLY_CULL_NONE | POLY_ID(WATER_POLY_ID) | POLY_FOG);
-			glBindTexture(GL_TEXTURE_2D, 0);
-			glColor3b(tc.waterR, tc.waterG, tc.waterB);
-			glBegin(GL_QUADS);
-		}
-		// clip the polygon's box to the view square (grid quads are axis aligned)
-		const float x0 = (float)(b.x0 > cx - view ? b.x0 : cx - view) / 128.0f - ox;
-		const float x1 = (float)(b.x1 < cx + view ? b.x1 : cx + view) / 128.0f - ox;
-		const float y0 = (float)(b.y0 > cy - view ? b.y0 : cy - view) / 128.0f - oy;
-		const float y1 = (float)(b.y1 < cy + view ? b.y1 : cy + view) / 128.0f - oy;
-		const float z = (float)(p.z[0] + p.z[1] + p.z[2] + (p.numVerts == 4 ? p.z[3] : p.z[0])) / 400.0f - oz;
-		// SA (x, y, z) -> GL (x, z, -y), in units of the 32 m scale
-		const float k = 1.0f / 32.0f;
-		const v16 gz = floattov16(z * k);
-		glVertex3v16(floattov16(x0 * k), gz, floattov16(-y0 * k));
-		glVertex3v16(floattov16(x1 * k), gz, floattov16(-y0 * k));
-		glVertex3v16(floattov16(x1 * k), gz, floattov16(-y1 * k));
-		glVertex3v16(floattov16(x0 * k), gz, floattov16(-y1 * k));
-	}
-	if (begun) {
-		glEnd();
-		glPopMatrix(1);
-		glPolyFmt(POLY_ALPHA(31) | POLY_CULL_BACK);
-	}
 }
 
 }

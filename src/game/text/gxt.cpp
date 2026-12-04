@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "mem/mem.h"
+#include "platform/files.h"
 
 CText TheText;
 
@@ -28,7 +29,7 @@ static uint32_t gxtKey(const char* s) {
 
 bool CText::load(const char* path) {
 	unload();
-	FILE* f = fopen(path, "rb");
+	FILE* f = files::open(path, "rb");
 	if (!f) return false;
 	fseek(f, 4, SEEK_SET); // u16 version, u16 encoding
 	bool gotTkey = false, gotTdat = false;
@@ -62,7 +63,7 @@ bool CText::loadMission(const char* path, const char* table) {
 	m_missionKeys = nullptr;
 	m_missionData = nullptr;
 	m_missionKeyCount = m_missionDataSize = 0;
-	FILE* f = fopen(path, "rb");
+	FILE* f = files::open(path, "rb");
 	if (!f || fseek(f, 4, SEEK_SET) != 0) {
 		if (f) fclose(f);
 		return false;

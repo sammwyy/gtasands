@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdint.h>
+#include "game/vehicle_types.h"
 
 // CWaterLevel, reduced: the water.dat polygons (baked into vehicles.dveh by
 // tools/portable/vehbuild.c, ~8.6 KB resident) for GetWaterLevel and a flat
@@ -8,6 +9,10 @@
 // Outside the map square (|x| or |y| > 3000) the sea is at z = 0 like the
 // original's out-of-map level.
 namespace water {
+
+struct Bounds { int32_t x0, y0, x1, y1; }; // 1/128 metre
+const vehdata::WaterPolygon* polygons(int& count);
+const Bounds* bounds();
 
 // Lazy: reads the table from the open vehicles.dveh on first use.
 bool available();

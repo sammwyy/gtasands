@@ -92,7 +92,7 @@ q normalise(V& a) {
 	const q l = len(a);
 	if (l <= 16) return 0;
 	// per component: 1 / l overflows q for the short force vectors (|v| < 1/128)
-	for (int k = 0; k < 3; k++) a[k] = div64((int64_t)a[k] << SH, l);
+	for (int k = 0; k < 3; k++) a[k] = math_backend::divide64((int64_t)a[k] << SH, l);
 	return l;
 }
 

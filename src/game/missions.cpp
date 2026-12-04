@@ -1,7 +1,6 @@
 #include "game/missions.h"
 
 #include <math.h>
-#include <stdio.h>
 #include <string.h>
 
 #include "game/collision.h"
@@ -12,23 +11,15 @@
 #include "game/vehicledata.h"
 #include "game/world.h"
 #include "hud/hud.h"
+#include "platform/save.h"
+#include "platform/scripts.h"
 #include "platform/timing.h"
 #include "render/sprite2d.h"
 
 namespace missions {
 
-static constexpr uint32_t MAGIC = 0x53494d47;
-static constexpr uint16_t VERSION = 2;
 static constexpr int BLIP = 15, BMX_MODEL = 481;
 static constexpr float HOUSE_X = 2495.33f, HOUSE_Y = -1689.183f;
-
-struct Save {
-	uint32_t magic;
-	uint16_t version;
-	uint8_t passed, reserved;
-	int32_t money;
-	uint32_t check;
-};
 
 static uint8_t s_passed, s_objective;
 static bool s_ready, s_warping, s_active, s_failed, s_newGame;
@@ -40,60 +31,9 @@ static const cutscene::Shot FUNERAL[] = {
 	{ { 967.0f, -1114.0f, 25.5f }, { 971.0f, -1108.0f, 23.0f }, 60, "GET ON THE BIKE" }
 };
 
-static uint32_t checksum(const Save& s) {
-	return s.magic ^ ((uint32_t)s.version << 16 | (uint32_t)s.passed << 8 | s.reserved) ^
-	       (uint32_t)s.money ^ 0xa62b317du;
-}
-
-static FILE* openSave(const char* mode) {
-	FILE* f = fopen("sd:/gtasads_missions.dat", mode);
-	if (!f) f = fopen("fat:/gtasads_missions.dat", mode);
-	return f;
-}
-
-static bool scriptPresent(FILE* f, uint32_t offset, const char* name) {
-	uint8_t op[11];
-	return fseek(f, offset, SEEK_SET) == 0 && fread(op, 1, sizeof op, f) == sizeof op &&
-	       op[0] == 0xa4 && op[1] == 0x03 && op[2] == 9 &&
-	       !strncmp((const char*)op + 3, name, 8);
-}
-
-static bool checkScripts() {
-	FILE* f = fopen("game:/data/script/main.scm", "rb");
-	if (!f) return false;
-	uint8_t chunk[24];
-	bool ok = fread(chunk, 1, 8, f) == 8 &&
-	          chunk[0] == 2 && chunk[1] == 0 && chunk[2] == 1 && chunk[7] == 's';
-	uint32_t pos = 0;
-	for (int i = 0; ok && i < 2; i++) {
-		pos = (uint32_t)chunk[3] | (uint32_t)chunk[4] << 8 |
-		      (uint32_t)chunk[5] << 16 | (uint32_t)chunk[6] << 24;
-		ok = fseek(f, pos, SEEK_SET) == 0 && fread(chunk, 1, 8, f) == 8 &&
-		     chunk[0] == 2 && chunk[1] == 0 && chunk[2] == 1 && chunk[7] == i;
-	}
-	if (ok) {
-		ok = fread(chunk + 8, 1, sizeof chunk - 8, f) == sizeof chunk - 8 &&
-		     chunk[7] == 1 && chunk[16] >= 12;
-	}
-	uint32_t offsets[12];
-	if (ok) ok = fread(offsets, sizeof offsets, 1, f) == 1 &&
-	             scriptPresent(f, offsets[2], "INTRO") &&
-	             scriptPresent(f, offsets[11], "INTRO1");
-	fclose(f);
-	return ok;
-}
-
 static void save() {
-	Save s{ MAGIC, VERSION, s_passed, 0, player::g.money, 0 };
-	s.check = checksum(s);
-	FILE* f = openSave("wb");
-	if (!f) {
-		hud::log("missions: no writable SD; progress in RAM");
-		return;
-	}
-	const bool ok = fwrite(&s, sizeof s, 1, f) == 1 && fflush(f) == 0;
-	fclose(f);
-	if (!ok) hud::log("missions: SD write failed");
+	if (!save::write({ s_passed, player::g.money }))
+		hud::log("missions: save write failed; progress in RAM");
 }
 
 static void target() {
@@ -117,30 +57,20 @@ void init() {
 	s_bike = -1;
 	s_warping = s_active = s_failed = false;
 	s_newGame = false;
-	s_ready = checkScripts();
+	s_ready = scripts::hasPrologue();
 	if (!s_ready) {
 		hud::log("missions: stock INTRO/INTRO1 SCM missing");
 		radar::clearBlip(BLIP);
 		return;
 	}
-	FILE* f = openSave("rb");
-	bool loaded = false;
-	if (f) {
-		Save s{};
-		const bool valid = fread(&s, sizeof s, 1, f) == 1 && fgetc(f) == EOF &&
-		                   s.magic == MAGIC && s.version == VERSION && s.passed <= 2 &&
-		                   s.reserved == 0 && s.money >= 0 && s.money <= 99999999 &&
-		                   s.check == checksum(s);
-		fclose(f);
-		if (valid) {
-			loaded = true;
-			s_passed = s.passed;
-			player::g.money = s.money;
-		} else {
+	save::Progress progress{};
+	const save::ReadStatus status = save::read(progress);
+	if (status == save::ReadStatus::OK) {
+		s_passed = progress.missionsPassed;
+		player::g.money = progress.money;
+	} else {
+		if (status == save::ReadStatus::INVALID)
 			hud::log("missions: invalid save; starting prologue");
-		}
-	}
-	if (!loaded) {
 		s_newGame = true;
 		player::g.money = 350;
 #ifndef GTASADS_QUICKTEST
@@ -148,7 +78,7 @@ void init() {
 		player::setClock(6, 30);
 #endif
 	}
-#if defined(GTASADS_DEBUG) && defined(GTASADS_CUTSKIPTEST)
+#if defined(GTASADS_DEBUG) && (defined(GTASADS_CUTSKIPTEST) || defined(GTASADS_CUTTEST))
 	s_newGame = true;
 	player::teleport(2239.367f, -1261.939f, 23.9f, 4.76f);
 #endif

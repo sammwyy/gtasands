@@ -11,6 +11,7 @@
 #include "assets/ds_formats.h"
 #include "assets/model.h"
 #include "assets/texture.h"
+#include "game/cutscene.h"
 #include "game/debugopts.h"
 #include "game/player.h"
 #include "game/streaming.h"
@@ -153,7 +154,7 @@ static int s_doorSign;
 
 // Nearby HD geometry wins polygon RAM over distant LODs and large skyline
 // models; last frame's drawn set gets a smaller bonus to suppress toggling.
-struct Vis { const Inst* inst; uint16_t slot; uint8_t wasDrawn, pad; int32_t key; };
+struct Vis { const Inst* inst; uint16_t slot; uint8_t wasDrawn, inside; int32_t key; };
 static Vis* s_vis;
 static int s_numVis;
 
@@ -536,6 +537,16 @@ static ITCM_CODE bool compile(Slot& s) {
 	const u32 cap = numIdx * 6 + numMats * 8 + 8;
 	mem::Scratch scratch;
 	u32* buf = (u32*)scratch.alloc(cap * 4);
+	bool heapBuf = false;
+	if (!buf) {
+		for (;;) {
+			buf = (u32*)mem::alloc(cap * 4, mem::TAG_MODEL);
+			if (buf) { heapBuf = true; break; }
+			const int v = lruSlot();
+			if (v < 0) break;
+			freeSlot(s_slots[v]);
+		}
+	}
 	if (!buf) {
 		s.readDone = cap * 4;
 #ifdef GTASADS_DEBUG
@@ -628,6 +639,7 @@ static ITCM_CODE bool compile(Slot& s) {
 	}
 	const u32 n = dl.finish();
 	if (!n) {
+		if (heapBuf) mem::free(buf);
 		s.readDone = UINT_MAX;
 #ifdef GTASADS_DEBUG
 		s_stats.compileFailModel = s.model;
@@ -643,6 +655,7 @@ static ITCM_CODE bool compile(Slot& s) {
 		if (list) break;
 		const int v = lruSlot();
 		if (v < 0) {
+			if (heapBuf) mem::free(buf);
 			s.readDone = n * 4;
 #ifdef GTASADS_DEBUG
 			s_stats.compileFailModel = s.model;
@@ -654,6 +667,7 @@ static ITCM_CODE bool compile(Slot& s) {
 		freeSlot(s_slots[v]);
 	}
 	memcpy(list, buf, n * 4);
+	if (heapBuf) mem::free(buf);
 	s.list = list;
 	gx::flushList(s.list);
 	s.listBytes = n * 4;
@@ -1035,13 +1049,14 @@ static void scan(const Cam& c) {
 			const int32_t key = tier * 16384 + (was ? 1024 : 0) +
 			                    ((in.lodSwitch & 0x8000) ? 0 : 256) +
 			                    distance * 3 + (apparent < 1024 ? apparent : 1023);
+			const uint8_t inside = near == 0 ? 1 : 0;
 			if (s_numVis < WORLD_VISIBLE_MAX) {
-				s_vis[s_numVis++] = { &in, si, was, 0, key };
+				s_vis[s_numVis++] = { &in, si, was, inside, key };
 			} else {
 				int smallest = 0;
 				for (int j = 1; j < s_numVis; j++)
 					if (s_vis[j].key < s_vis[smallest].key) smallest = j;
-				if (key > s_vis[smallest].key) s_vis[smallest] = { &in, si, was, 0, key };
+				if (key > s_vis[smallest].key) s_vis[smallest] = { &in, si, was, inside, key };
 			}
 		}
 	}
@@ -1454,8 +1469,9 @@ void draw(const DrawView& v) {
 	int polys = 0;
 	glGetInt(GL_GET_POLYGON_RAM_COUNT, &polys);
 	s_stats.polysBefore = (uint16_t)polys;
-	const int budget = dbg::opts.worldPolys < 2048 - 32 - v.pedReserve ?
-	                   dbg::opts.worldPolys : 2048 - 32 - v.pedReserve;
+	const int maxBudget = cutscene::active() ? 2000 : dbg::opts.worldPolys;
+	const int budget = maxBudget < 2048 - 32 - v.pedReserve ?
+	                   maxBudget : 2048 - 32 - v.pedReserve;
 	uint16_t drawn = 0, dropped = 0;
 	glStoreMatrix(VIEW_SLOT);
 	for (int tier = 3; tier >= 0; tier--)
@@ -1473,8 +1489,10 @@ void draw(const DrawView& v) {
 		// backface culling removes roughly half of a closed model; a model that
 		// was not on screen last frame only comes in with room to spare, so the
 		// set at the edge of the budget does not flip every frame
-		if (polys + s.tris / 2 + (vi.wasDrawn ? 0 : fallback ? 96 : NEW_MARGIN) > budget ||
-		    polys + s.tris > 2048 - 64) {
+		const bool budgetOk = vi.inside ? (polys < budget - 64) :
+		                      (polys + s.tris / 2 + (vi.wasDrawn ? 0 : fallback ? 96 : NEW_MARGIN) <= budget &&
+		                       polys + s.tris <= 2048 - 64);
+		if (!budgetOk) {
 			dropped++;
 			if (vi.wasDrawn) s_stats.budgetPops++;
 			continue;

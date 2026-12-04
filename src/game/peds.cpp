@@ -17,6 +17,7 @@
 #include "game/pedmove.h"
 #include "game/player.h"
 #include "game/vehicle.h"
+#include "game/vehiclemodel.h"
 #include "game/weather.h"
 #include "hud/hud.h"
 #include "mem/pool.h"
@@ -66,7 +67,7 @@ struct Ped {
 	int8_t target, leader;
 	int16_t pedIndex;
 	int32_t from, to;
-	const ds::PedStat* stat;
+	const peddata::Stat* stat;
 	float x, y, z, heading;
 	float vx, vy, vz;             // thrown (car hit, explosion)
 	float health, lane;
@@ -106,8 +107,8 @@ static Cam s_cam;
 // CPopCycle state
 struct Pop {
 	int zoneType = 5, weekend = 0, slot = 6, worldZone = 0;
-	const ds::PedZone* zone = nullptr;
-	ds::PopRow row = {};
+	const peddata::Zone* zone = nullptr;
+	peddata::PopRow row = {};
 	float nOther = 0, nGang = 0, nCops = 0, nDealers = 0;
 	int maxPeds = 0;
 	uint8_t ok[64] = {};          // IsPedAppropriateForCurrentZone per peddata model (bitset)
@@ -244,7 +245,7 @@ static void updatePopCycle() {
 	const weather::Region rg = weather::g.region;
 	s_pop.worldZone = rg == weather::REGION_SF ? 1 : rg == weather::REGION_LV ? 2 : 0;   // CPopulation::CurrentWorldZone
 	if (!peddata::popRow(s_pop.zoneType, s_pop.weekend, s_pop.slot, s_pop.row)) s_pop.row = {};
-	const ds::PedZone* z = s_pop.zone;
+	const peddata::Zone* z = s_pop.zone;
 	int gangSum = 0;
 	for (int g = 0; z && g < 10; g++) gangSum += z->gang[g];
 	float pDealers = (z ? z->dealer : 0) / 100.0f;
@@ -263,7 +264,7 @@ static void updatePopCycle() {
 	const float sum = pDealers + pGangs + pCops;
 	if (sum <= 1.0f) pOther = 1.0f - sum;
 	else { pOther = 0.0f; pDealers /= sum; pGangs /= sum; pCops /= sum; }
-	const ds::PopRow& r = s_pop.row;
+	const peddata::PopRow& r = s_pop.row;
 	const float maxPeds = (float)r.maxPeds * (float)dbg::opts.pedDensity * 0.01f;
 	// GetCurrentPercOther_Peds: rain keeps people indoors
 	const float otherRain = (float)r.percOther * (1.0f - sqrtf(weather::g.rain) * 0.8f);
@@ -280,7 +281,7 @@ static void updatePopCycle() {
 		const int pg = peddata::pedGroupOf(g, s_pop.worldZone);
 		for (int k = 0; k < peddata::groupSize(pg); k++) {
 			const int mi = peddata::groupMember(pg, k);
-			const ds::PedModel* m = peddata::model(mi);
+			const peddata::Model* m = peddata::model(mi);
 			if (m && mi < 512 && raceAllowed(m->race)) s_pop.ok[mi >> 3] |= (uint8_t)(1 << (mi & 7));
 		}
 	}
@@ -313,7 +314,7 @@ static int pickModelToStream() {
 		for (int k = 0; k < n; k++) {
 			s_nextInGroup[g] = (uint8_t)((s_nextInGroup[g] + 1) % n);
 			const int mi = peddata::groupMember(pg, s_nextInGroup[g]);
-			const ds::PedModel* m = peddata::model(mi);
+			const peddata::Model* m = peddata::model(mi);
 			if (m && pedmodel::find(mi) < 0 && raceAllowed(m->race)) return mi;
 		}
 	}
@@ -322,7 +323,7 @@ static int pickModelToStream() {
 
 enum Cat : uint8_t { CAT_CIV, CAT_GANG, CAT_COP, CAT_DEALER };
 static Cat catOf(int pedIndex) {
-	const ds::PedModel* m = peddata::model(pedIndex);
+	const peddata::Model* m = peddata::model(pedIndex);
 	if (!m) return CAT_CIV;
 	if (peddata::isGang(m->pedType)) return CAT_GANG;
 	if (m->pedType == peddata::PT_COP) return CAT_COP;
@@ -334,7 +335,7 @@ static Cat catOf(int pedIndex) {
 // strongest gangs of the zone, a cop while one may spawn, civilians from the
 // zone's groups; one swap every 20 s so the street changes faces.
 static void streamModels() {
-	const ds::PedZone* z = s_pop.zone;
+	const peddata::Zone* z = s_pop.zone;
 	bool needCop = s_pop.nCops >= 0.5f || player::g.wantedLevel > 0;
 	int gangs[2] = { -1, -1 };
 	for (int g = 0; z && g < 10; g++) {
@@ -353,7 +354,7 @@ static void streamModels() {
 			s_held[k] = -1;
 			continue;
 		}
-		const ds::PedModel* pm = peddata::model(m->pedIndex);
+		const peddata::Model* pm = peddata::model(m->pedIndex);
 		const Cat c = catOf(m->pedIndex);
 		bool keep = true;
 		if (c == CAT_GANG) {
@@ -413,8 +414,8 @@ static void streamModels() {
 // Path following (CTaskComplexWander / CPathFind)
 // ----------------------------------------------------------------------------
 static void setTarget(Ped& p) {
-	const ds::PathNode* a = peddata::node(p.from);
-	const ds::PathNode* b = peddata::node(p.to);
+	const peddata::PathNode* a = peddata::node(p.from);
+	const peddata::PathNode* b = peddata::node(p.to);
 	if (!b) return;
 	float px = 0.0f, py = 0.0f;
 	if (a) {
@@ -429,23 +430,23 @@ static void setTarget(Ped& p) {
 // CPathFind::FindNextNodeWandering, reduced: any link but the way back
 // (unless it is a dead end), switched-off nodes and don't-wander ones avoided.
 static int nextNode(int from, int at) {
-	const ds::PathNode* n = peddata::node(at);
+	const peddata::PathNode* n = peddata::node(at);
 	if (!n) return -1;
 	int cand[16], nc = 0, back = -1;
 	for (int k = 0; k < n->numLinks && nc < 16; k++) {
 		const int l = peddata::link(n, k);
-		const ds::PathNode* ln = peddata::node(l);
-		if (!ln || (ln->flags & ds::PATHNODE_SWITCHED_OFF)) continue;
+		const peddata::PathNode* ln = peddata::node(l);
+		if (!ln || (ln->flags & peddata::PATHNODE_SWITCHED_OFF)) continue;
 		if (l == from) { back = l; continue; }
-		if ((ln->flags & ds::PATHNODE_DONT_WANDER) && irand(4)) continue;
+		if ((ln->flags & peddata::PATHNODE_DONT_WANDER) && irand(4)) continue;
 		cand[nc++] = l;
 	}
 	return nc ? cand[irand(nc)] : back;
 }
 
 static float pathZ(const Ped& p) {
-	const ds::PathNode* a = peddata::node(p.from);
-	const ds::PathNode* b = peddata::node(p.to);
+	const peddata::PathNode* a = peddata::node(p.from);
+	const peddata::PathNode* b = peddata::node(p.to);
 	if (!a || !b) return p.z;
 	const float ax = peddata::nodeX(a), ay = peddata::nodeY(a);
 	const float sx = peddata::nodeX(b) - ax, sy = peddata::nodeY(b) - ay;
@@ -479,7 +480,7 @@ static void resumeWander(Ped& p) {
 	p.to = to >= 0 ? to : n;
 	setTarget(p);
 	if (p.to == p.from) {   // a lone node: walk onto it and stand
-		const ds::PathNode* a = peddata::node(n);
+		const peddata::PathNode* a = peddata::node(n);
 		p.tx = peddata::nodeX(a);
 		p.ty = peddata::nodeY(a);
 	}
@@ -795,20 +796,20 @@ static void taskStep(Ped& p, int dt) {
 	case TASK_FLEE: {
 		const float ax = p.x - p.thx, ay = p.y - p.thy;
 		float want = headingTo(ax, ay);
-		const ds::PathNode* target = peddata::node(p.to);
+		const peddata::PathNode* target = peddata::node(p.to);
 		if (target && (p.x - p.tx) * (p.x - p.tx) + (p.y - p.ty) * (p.y - p.ty) < 2.0f * 2.0f) {
 			p.from = p.to;
 			p.to = -1;
 			target = nullptr;
 		}
 		if (!target && p.from >= 0) {
-			const ds::PathNode* n = peddata::node(p.from);
+			const peddata::PathNode* n = peddata::node(p.from);
 			int best = -1;
 			float score = -1e10f;
 			for (int k = 0; n && k < n->numLinks; k++) {
 				const int to = peddata::link(n, k);
-				const ds::PathNode* next = peddata::node(to);
-				if (!next || (next->flags & ds::PATHNODE_SWITCHED_OFF)) continue;
+				const peddata::PathNode* next = peddata::node(to);
+				if (!next || (next->flags & peddata::PATHNODE_SWITCHED_OFF)) continue;
 				const float dx = peddata::nodeX(next) - p.x, dy = peddata::nodeY(next) - p.y;
 				const float length = hw_sqrtf(dx * dx + dy * dy);
 				if (length < 1.0f) continue;
@@ -1232,18 +1233,18 @@ static void removePed(Ped& p) {
 }
 
 static cj::Motion motionOf(int group) {
-	const ds::PedAnimGroup* g = peddata::animGroup(group);
-	const ds::PedAnimGroup* def = peddata::animGroup(0);
+	const peddata::AnimGroup* g = peddata::animGroup(group);
+	const peddata::AnimGroup* def = peddata::animGroup(0);
 	auto clip = [&](int k) -> const char* {
 		if (g && pedanim::exists(g->clip[k])) return g->clip[k];
 		return def ? def->clip[k] : "IDLE_stance";
 	};
 	cj::Motion m;
-	m.idle = clip(ds::PEDANIM_IDLE);
-	m.walk = clip(ds::PEDANIM_WALK);
-	m.run = clip(ds::PEDANIM_RUN);
-	m.sprint = clip(ds::PEDANIM_SPRINT);
-	m.start = clip(ds::PEDANIM_WALKSTART);
+	m.idle = clip(peddata::ANIM_IDLE);
+	m.walk = clip(peddata::ANIM_WALK);
+	m.run = clip(peddata::ANIM_RUN);
+	m.sprint = clip(peddata::ANIM_SPRINT);
+	m.start = clip(peddata::ANIM_WALKSTART);
 	m.tired = m.idle;
 	m.stop = "run_stop";
 	m.stopR = "run_stopR";
@@ -1252,7 +1253,7 @@ static cj::Motion motionOf(int group) {
 
 // CPopulation::AddPed
 static Ped* addPed(int pedIndex, float x, float y, float z, float heading) {
-	const ds::PedModel* pm = peddata::model(pedIndex);
+	const peddata::Model* pm = peddata::model(pedIndex);
 	const int h = pedmodel::find(pedIndex);
 	const pedmodel::Model* mdl = pedmodel::get(h);
 	if (!pm || !mdl || mdl->state != pedmodel::STATE_READY || mdl->skel->numBones > MAX_BONES) return nullptr;
@@ -1295,18 +1296,18 @@ static bool creationCoors(bool start, float& x, float& y, float& z, int& from, i
 	int cand[48], nc = 0;
 	const float outer = start ? SPAWN_ON_MAX : SPAWN_ON_MAX + 4.0f;
 	peddata::forNodesNear(px, py, outer, [&](int i) {
-		const ds::PathNode* n = peddata::node(i);
-		if (!n->numLinks || (n->flags & ds::PATHNODE_SWITCHED_OFF)) return true;
+		const peddata::PathNode* n = peddata::node(i);
+		if (!n->numLinks || (n->flags & peddata::PATHNODE_SWITCHED_OFF)) return true;
 		if (nc < 48) cand[nc++] = i;
 		else cand[irand(48)] = i;
 		return true;
 	});
 	for (int tr = 0; tr < 10 && nc; tr++) {
 		const int a = cand[irand(nc)];
-		const ds::PathNode* na = peddata::node(a);
+		const peddata::PathNode* na = peddata::node(a);
 		const int b = peddata::link(na, irand(na->numLinks));
-		const ds::PathNode* nb = peddata::node(b);
-		if (!nb || (nb->flags & ds::PATHNODE_SWITCHED_OFF)) continue;
+		const peddata::PathNode* nb = peddata::node(b);
+		if (!nb || (nb->flags & peddata::PATHNODE_SWITCHED_OFF)) continue;
 		const float t = frand();
 		const float ax = peddata::nodeX(na), ay = peddata::nodeY(na);
 		const float sx = peddata::nodeX(nb) - ax, sy = peddata::nodeY(nb) - ay;
@@ -1322,7 +1323,7 @@ static bool creationCoors(bool start, float& x, float& y, float& z, int& from, i
 		const bool ok = start ? d >= 10.0f && d <= SPAWN_ON_MAX
 		                      : vis ? d >= SPAWN_ON_MIN && d <= SPAWN_ON_MAX : d >= SPAWN_OFF_MIN && d <= SPAWN_OFF_MAX;
 		if (!ok) continue;
-		const ds::PedZone* zone = peddata::zoneAt(x, y);
+		const peddata::Zone* zone = peddata::zoneAt(x, y);
 		if (zone != s_pop.zone && (!zone || !s_pop.zone || zone->popType != s_pop.zone->popType ||
 		                            zone->races != s_pop.zone->races || memcmp(zone->gang, s_pop.zone->gang, 10))) continue;
 		bool clear = true;
@@ -1355,7 +1356,7 @@ static int residentModel(Cat cat, int gang) {
 	for (int h = 0; h < pedmodel::MAX; h++) {
 		const pedmodel::Model* m = pedmodel::get(h);
 		if (!m || m->state != pedmodel::STATE_READY) continue;
-		const ds::PedModel* pm = peddata::model(m->pedIndex);
+		const peddata::Model* pm = peddata::model(m->pedIndex);
 		if (!pm || catOf(m->pedIndex) != cat) continue;
 		if (cat == CAT_GANG && pm->pedType - peddata::PT_GANG1 != gang) continue;
 		if (cat == CAT_CIV && (!raceAllowed(pm->race) || !appropriate(m->pedIndex))) continue;
@@ -1378,7 +1379,7 @@ static int findNewPedType(Cat& cat) {
 		if (best <= 0.0f) return -1;
 		if (best == gangs) {
 			// the gang furthest under its share of the zone's strength
-			const ds::PedZone* z = s_pop.zone;
+			const peddata::Zone* z = s_pop.zone;
 			int g = -1, sum = 0;
 			float bestScore = -1e9f;
 			for (int k = 0; z && k < 10; k++) sum += z->gang[k];
@@ -1416,7 +1417,7 @@ static bool addToPopulation(bool start) {
 	float x, y, z, lane;
 	int from, to;
 	if (!creationCoors(start, x, y, z, from, to, lane)) return false;
-	const ds::PathNode* nt = peddata::node(to);
+	const peddata::PathNode* nt = peddata::node(to);
 	const float heading = headingTo(peddata::nodeX(nt) - x, peddata::nodeY(nt) - y);
 	Ped* p = addPed(mi, x, y, z, heading);
 	if (!p) return false;
@@ -1838,7 +1839,7 @@ int count() { return s_pool.count(); }
 bool info(int i, Info& out) {
 	const Ped* p = pedAt(i);
 	if (!p) { out = {}; return false; }
-	const ds::PedModel* pm = peddata::model(p->pedIndex);
+	const peddata::Model* pm = peddata::model(p->pedIndex);
 	out = { true, p->task, p->pedType, (int16_t)(pm ? pm->modelId : -1), p->x, p->y, p->z, p->heading, p->health, p->target };
 	return true;
 }
@@ -1857,7 +1858,7 @@ int spawnNear(float x, float y, float z, int modelId) {
 	}
 	const int n = peddata::nearestNode(x, y, z, 40.0f);
 	if (mi < 0 || n < 0) return -1;
-	const ds::PathNode* nd = peddata::node(n);
+	const peddata::PathNode* nd = peddata::node(n);
 	Ped* p = addPed(mi, peddata::nodeX(nd), peddata::nodeY(nd), peddata::nodeZ(nd), 0.0f);
 	if (!p) return -1;
 	p->lane = 0.0f;

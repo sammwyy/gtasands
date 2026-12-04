@@ -5,6 +5,7 @@
 <a id="release-rom"></a>
 <pre id="changelog"></pre>
 <div id="folder-status"></div>
+<p class="intro"></p>
 <input id="folder" type="file">
 <button id="handling-button" hidden>Select missing data/handling.cfg</button>
 <input id="handling" type="file">
@@ -111,7 +112,8 @@ const originalFetch = window.fetch.bind(window);
 window.fetch = (url, options) => typeof url === 'string' &&
     url.includes('api.github.com/repos/sammwyy/gtasands/releases/latest') ?
     Promise.resolve(new Response(null, {status: 404})) :
-    originalFetch(url === './resources.json' ? '/web/resources.json' : url, options);
+    originalFetch(url === './resources.json' ? '/web/resources.json' :
+        url === './profiles.json' ? '/web/profiles.json' : url, options);
 window.showSaveFilePicker = async () => {
     if (document.querySelector('#package-status').textContent.includes('Converting'))
         throw new Error('Save dialog opened after conversion started.');

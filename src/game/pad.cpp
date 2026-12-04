@@ -1,7 +1,5 @@
 #include "game/pad.h"
 
-#include <nds.h>
-
 namespace pad {
 
 static Pad s_pad;
@@ -15,9 +13,9 @@ static constexpr uint32_t TAP_FRAMES = 15;
 
 void update(const input::State& in, bool driving) {
 	Pad& p = s_pad;
-	const bool l = in.held & KEY_L;
-	const int dx = (in.held & KEY_RIGHT ? 1 : 0) - (in.held & KEY_LEFT ? 1 : 0);
-	const int dy = (in.held & KEY_UP ? 1 : 0) - (in.held & KEY_DOWN ? 1 : 0);
+	const bool l = in.held & input::WALK;
+	const int dx = (in.held & input::RIGHT ? 1 : 0) - (in.held & input::LEFT ? 1 : 0);
+	const int dy = (in.held & input::UP ? 1 : 0) - (in.held & input::DOWN ? 1 : 0);
 	p.walkLR = (int16_t)(dx * 128);
 	p.walkUD = (int16_t)(dy * 128);
 
@@ -32,13 +30,13 @@ void update(const input::State& in, bool driving) {
 	}
 	p.pedWalk = l && (dx || dy);
 
-	p.sprint = in.held & KEY_B;
-	p.sprintJustDown = in.down & KEY_B;
-	p.jumpJustDown = in.down & KEY_X;
-	p.attack = in.held & KEY_A;
-	p.attackJustDown = in.down & KEY_A;
-	p.target = in.held & KEY_R;
-	p.enterExitJustDown = in.down & KEY_Y;
+	p.sprint = in.held & input::SECONDARY;
+	p.sprintJustDown = in.down & input::SECONDARY;
+	p.jumpJustDown = in.down & input::JUMP;
+	p.attack = in.held & input::PRIMARY;
+	p.attackJustDown = in.down & input::PRIMARY;
+	p.target = in.held & input::AIM;
+	p.enterExitJustDown = in.down & input::INTERACT;
 }
 
 const Pad& get() { return s_override ? *s_override : s_pad; }

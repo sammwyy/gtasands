@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "assets/texture.h"
+#include "assets/model.h"
 #include "game/anim.h"
 #include "game/animstore.h"
 #include "game/debugopts.h"
@@ -427,7 +428,7 @@ static int extraBlock(int which) {
 		return s_extraBlock[which];
 	s_triedExtra[which] = 1;
 	const char* file = which == 1 ? "fat.ifp" : "muscular.ifp";
-	s_extraBlock[which] = animstore::openInPack(streaming::g_anim, file);
+	s_extraBlock[which] = animstore::openArchive(file);
 	hud::log("cj %s %s", file, s_extraBlock[which] != animstore::NO_BLOCK ? "ok" : "MISSING");
 	return s_extraBlock[which];
 }
@@ -446,7 +447,7 @@ void setVehicleBlock(const char* ifp) {
 	if (s_vehBlock != animstore::NO_BLOCK) return;
 	char file[32];
 	snprintf(file, sizeof file, "%.20s.ifp", ifp);
-	s_vehBlock = animstore::openInPack(streaming::g_anim, file);
+	s_vehBlock = animstore::openArchive(file);
 	hud::log("cj %s %s", file, s_vehBlock != animstore::NO_BLOCK ? "ok" : "MISSING");
 }
 
@@ -482,6 +483,21 @@ static void killSlot(Slot& sl) {
 	sl.alive = 0;
 	animstore::release(sl.clip);
 	sl.clip = nullptr;
+}
+
+void startCutsceneClip(const char* name) {
+	for (int i = 0; i < SLOTS; i++) killSlot(s_slots[i]);
+	if (!name || !playName(s_slots[0], name)) return;
+	copyName(s_slots[0].name, name);
+	s_slots[0].alive = 1;
+	s_slots[0].weight = 1.0f;
+	s_slots[0].anim.loop = 0;
+	s_slots[0].anim.extractRoot = 0;
+	anim::setTime(s_slots[0].anim, 0);
+}
+
+void setCutsceneTime(int32_t t60) {
+	if (s_slots[0].alive) anim::setTime(s_slots[0].anim, t60);
 }
 
 void pose(const Clip* clips, int n) {
@@ -783,13 +799,14 @@ static void drawSkeleton(void* ctx) {
 	glEnd();
 }
 
-static void drawPose(const m4x3* entity, float x, float y, float z, float heading);
+static void drawPose(const m4x3* entity, float x, float y, float z, float heading, bool addLift);
 
-void draw(float x, float y, float z, float heading) { drawPose(nullptr, x, y, z, heading); }
-void drawBasis(const s32 m[12]) { drawPose((const m4x3*)m, 0.0f, 0.0f, 0.0f, 0.0f); }
+void draw(float x, float y, float z, float heading) { drawPose(nullptr, x, y, z, heading, true); }
+void drawCutscene(float dx, float dy, float dz) { drawPose(nullptr, dx, dy, dz, 0.0f, false); }
+void drawBasis(const s32 m[12]) { drawPose((const m4x3*)m, 0.0f, 0.0f, 0.0f, 0.0f, false); }
 float lift() { return s_lift; }
 
-static void drawPose(const m4x3* entity, float x, float y, float z, float heading) {
+static void drawPose(const m4x3* entity, float x, float y, float z, float heading, bool addLift) {
 	const mdl::Model* skel = s_skel;
 	if (!skel) return;
 	const anim::Local* ptrs[SLOTS];
@@ -818,8 +835,8 @@ static void drawPose(const m4x3* entity, float x, float y, float z, float headin
 	if (entity) {
 		glMultMatrix4x3(entity);
 	} else {
-		glTranslatef(x, z + s_lift, -y);
-		glRotatef(heading * 57.2958f, 0.0f, 1.0f, 0.0f);
+		glTranslatef(x, z + (addLift ? s_lift : 0.0f), -y);
+		if (heading != 0.0f) glRotatef(heading * 57.2958f, 0.0f, 1.0f, 0.0f);
 		glRotatef(-90.0f, 1.0f, 0.0f, 0.0f);
 	}
 	glStoreMatrix(SLOT_BASE);

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <nds/ndstypes.h>
+#include "engine/types.h"
 
 #include "game/text/gxt.h"
 
@@ -159,6 +159,7 @@ void setBodyStats(float fat, float muscle);  // STAT_FAT / STAT_MUSCLE (0..1000)
 void refillSprint();
 void respawn();                    // back to the Grove Street spawn
 void teleport(float x, float y, float z, float heading);
+void setCutsceneAnchor(float x, float y, float z);
 void faceEntry(float heading);
 // One-line locomotion state for the debug UI (blend, move state, phase, walk key).
 void locoDebug(char* buf, int n);

@@ -135,7 +135,7 @@ enum LoadResult { LOAD_FAIL, LOAD_OK, LOAD_RETRY };
 static LoadResult startLoad(Model& m) {
 	s_stats.loads++;
 	const Pack& pack = m.cutsceneSource ? streaming::g_cutscene : streaming::g_models;
-	ds::PedName nm{};
+	peddata::Name nm{};
 	if (m.cutsceneName[0]) {
 		snprintf(nm.model, sizeof nm.model, "%s", m.cutsceneName);
 		snprintf(nm.txd, sizeof nm.txd, "%s", m.cutsceneName);
@@ -191,7 +191,7 @@ static const TexEntry* texFor(const Model& m, const char* name) {
 // bonePos + bindQ in one block.
 static mdl::Model* compactSkeleton(Model& owner, const mdl::Model* v) {
 	const int nb = v->numBones;
-	const size_t bytes = sizeof(mdl::Model) + nb * (sizeof(ds::ModelNode) + 48 + 48 + 12 + 16);
+	const size_t bytes = sizeof(mdl::Model) + nb * (sizeof(anim::Node) + 48 + 48 + 12 + 16);
 	uint8_t* p = (uint8_t*)mem::alloc(bytes, mem::TAG_MODEL);
 	if (!p) return nullptr;
 	mdl::Model* m = (mdl::Model*)p;
@@ -204,7 +204,7 @@ static mdl::Model* compactSkeleton(Model& owner, const mdl::Model* v) {
 	m->bindLocal = (const ds::fx32*)take(v->bindLocal, nb * 48);
 	m->bonePos = (const ds::fx32*)take(v->bonePos, nb * 12);
 	m->bindQ = (int32_t*)take(v->bindQ, nb * 16);
-	m->nodes = (const ds::ModelNode*)take(v->nodes, nb * sizeof(ds::ModelNode));
+	m->nodes = (const anim::Node*)take(v->nodes, nb * sizeof(anim::Node));
 	owner.listBytes += (uint32_t)bytes;
 	m->frames = nullptr;
 	m->geoms = nullptr;

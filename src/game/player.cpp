@@ -1,6 +1,5 @@
 #include "game/player.h"
 
-#include <nds.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -8,6 +7,8 @@
 #include "audio/aepedaudio.h"
 #include "audio/aeradio.h"
 #include "audio/aeweaponaudio.h"
+#include "backend/math.h"
+#include "engine/clock.h"
 #include "game/cj.h"
 #include "game/collision.h"
 #include "game/debugopts.h"
@@ -48,9 +49,6 @@ int g_weekday;
 
 // Grove Street, the on-foot restart the new game leaves CJ at.
 static constexpr float SPAWN_X = 2495.0f, SPAWN_Y = -1664.0f, SPAWN_Z = 13.5f;
-
-// CClock::daysInMonth, February included as 29 the way the original table is.
-static const uint8_t k_daysInMonth[12] = { 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
 
 // weapon.dat, STD skill: slot, clip, and whether the trigger repeats.
 // txd/icon are the gta3.dspk names the HUD already knows how to draw.
@@ -265,6 +263,13 @@ void placeOnGround() {
 	float z;
 	if (floorAt(g.z + 2.0f, g.z - 20.0f, z) || floorAt(g.z + 60.0f, g.z - 60.0f, z)) g.z = z;
 	s_viewZ = g.z;
+}
+
+void setCutsceneAnchor(float x, float y, float z) {
+	g.x = x;
+	g.y = y;
+	g.z = z;
+	s_viewZ = z;
 }
 #ifdef GTASADS_DEBUG
 void debugSetView(float yaw, float pitch) {
@@ -524,20 +529,16 @@ static void tickClock(uint32_t vblanks) {
 	s_clockAcc += vblanks * (uint32_t)dbg::opts.clockRate;
 	while (s_clockAcc >= 60) { // 60 vblanks = 1 real second = 1 game minute
 		s_clockAcc -= 60;
-		s_gameMinutes++;
-		g_clockM++;
-		if (g_clockM < 60) continue;
-		g_clockM = 0;
-		g_clockH++;
-		if (g_clockH >= 24) {
-			g_clockH = 0;
-			g_clockDay++;
-			g_weekday = g_weekday >= 7 ? 1 : g_weekday + 1;
-			if (g_clockDay > k_daysInMonth[g_clockMonth - 1]) {
-				g_clockDay = 1;
-				g_clockMonth = g_clockMonth >= 12 ? 1 : g_clockMonth + 1;
-			}
-		}
+		sa_clock clock = {g_clockH, g_clockM, g_clockDay, g_clockMonth,
+		                  (unsigned)g_weekday, s_gameMinutes};
+		const bool hour = sa_clock_next_minute(&clock);
+		g_clockH = clock.hour;
+		g_clockM = clock.minute;
+		g_clockDay = clock.day;
+		g_clockMonth = clock.month;
+		g_weekday = (int)clock.weekday;
+		s_gameMinutes = clock.minutes_passed;
+		if (!hour) continue;
 		// CPlayerInfo::WorkOutEnergyFromHunger. Fat and muscle are 0 on a
 		// new game, so once 48 hours have passed each new hour takes 2 health.
 		s_hoursNoEat++;
@@ -878,7 +879,7 @@ static void updateMove() {
 		// glide still integrates s_jumpVX; the launch's carry is root motion.
 		const float vx = wx / DT + (s_action == ACT_GLIDE ? s_jumpVX : 0.0f);
 		const float vy = wy / DT + (s_action == ACT_GLIDE ? s_jumpVY : 0.0f);
-		g.speed = hw_sqrtf(vx * vx + vy * vy);
+		g.speed = math_backend::squareRoot(vx * vx + vy * vy);
 		if (FrontEndMenuManager.m_cameraFollowDpad && !looking && !g.aiming &&
 		    camFollows(pd.walkUD, hasMoveInput)) followCam(g.heading);
 		else { s_betaSpeed = 0.0f; s_betaSign = 0; }
@@ -935,7 +936,7 @@ static void updateMove() {
 	const float wy = mx * s + my * c;
 	g.x += wx;
 	g.y += wy;
-	g.speed = hw_sqrtf(wx * wx + wy * wy) / DT;
+	g.speed = math_backend::squareRoot(wx * wx + wy * wy) / DT;
 	s_stepVX = wx / DT;
 	s_stepVY = wy / DT;
 
@@ -1154,24 +1155,24 @@ static void startDriving() {
 	s_wantExit = false;
 	g.inVehicle = true;
 	veh::setDriver(s_car, true);
-	ds::VehInfo info;
+	vehdata::Info info;
 	const veh::Vehicle* v = veh::get(s_car);
 	if (v && vehdata::read(v->vehIndex, info)) g.vehicleName = TheText.get(info.gxt);
 }
 
 // entry style + the bike clip prefix from the IDE anim group
-static void chooseStyle(const veh::Vehicle& v, const ds::VehInfo& info) {
+static void chooseStyle(const veh::Vehicle& v, const vehdata::Info& info) {
 	s_low = info.modelFlags & 4;   // IS_LOW: the L clip set
 	s_remote = veh::isRemote(v.modelId);
-	s_pedalBike = v.type == ds::VEH_BMX;
+	s_pedalBike = v.type == vehdata::VEH_BMX;
 	s_animPrefix[0] = 0;
 	if (s_remote) s_style = ES_DIRECT;
-	else if (v.cls == veh::CLS_BIKE || v.type == ds::VEH_QUAD) {
+	else if (v.cls == veh::CLS_BIKE || v.type == vehdata::VEH_QUAD) {
 		static const char* const k_groups[][2] = { { "bikes", "BIKEs_" }, { "bikev", "BIKEv_" }, { "bikeh", "BIKEh_" },
 		                                           { "biked", "BIKEd_" }, { "bmx", "BMX_" }, { "choppa", "CHOPPA_" },
 		                                           { "mtb", "MTB_" }, { "wayfarer", "WF_" }, { "quad", "QUAD_" } };
-		const char* pre = v.type == ds::VEH_BMX ? "BMX_" : v.type == ds::VEH_QUAD ? "QUAD_" : "BIKEs_";
-		const char* blk = v.type == ds::VEH_BMX ? "bmx" : v.type == ds::VEH_QUAD ? "quad" : "bikes";
+		const char* pre = v.type == vehdata::VEH_BMX ? "BMX_" : v.type == vehdata::VEH_QUAD ? "QUAD_" : "BIKEs_";
+		const char* blk = v.type == vehdata::VEH_BMX ? "bmx" : v.type == vehdata::VEH_QUAD ? "quad" : "bikes";
 		for (const auto& gr : k_groups)
 			if (!strcmp(info.anims, gr[0])) { blk = gr[0]; pre = gr[1]; }
 		snprintf(s_animPrefix, sizeof s_animPrefix, "%s", pre);
@@ -1185,7 +1186,7 @@ void enterVehicleNow(int id) {
 	veh::Vehicle* v = veh::get(id);
 	if (!v || v->status == veh::STATUS_WRECKED || !vehmdl::ready(v->model)) return;
 	if (s_carTask != CT_NONE) endCarTask(false);
-	ds::VehInfo info;
+	vehdata::Info info;
 	if (!vehdata::read(v->vehIndex, info)) return;
 	s_car = id;
 	chooseStyle(*v, info);
@@ -1203,7 +1204,7 @@ static void tryEnter() {
 	const int id = veh::findEnterable(g.x, g.y, g.z, 5.0f);
 	if (id < 0) return;
 	veh::Vehicle* v = veh::get(id);
-	ds::VehInfo info;
+	vehdata::Info info;
 	if (!v || !vehdata::read(v->vehIndex, info)) return;
 	s_car = id;
 	chooseStyle(*v, info);
@@ -1221,14 +1222,14 @@ static void driveStep(veh::Vehicle& v) {
 	c.steer = (float)pd.walkLR / 128.0f;
 	if (flying) {
 		// A throttle, B descend / brake, d-pad up/down pitch (up = nose down), left/right roll, L / R yaw
-		c.accel = held & KEY_A ? 1.0f : 0.0f;
-		c.brake = held & KEY_B ? 1.0f : 0.0f;
-		c.pitch = held & KEY_UP ? -1.0f : held & KEY_DOWN ? 1.0f : 0.0f;
-		c.yaw = (held & KEY_R ? 1.0f : 0.0f) - (held & KEY_L ? 1.0f : 0.0f);
+		c.accel = held & input::PRIMARY ? 1.0f : 0.0f;
+		c.brake = held & input::SECONDARY ? 1.0f : 0.0f;
+		c.pitch = held & input::UP ? -1.0f : held & input::DOWN ? 1.0f : 0.0f;
+		c.yaw = (held & input::AIM ? 1.0f : 0.0f) - (held & input::WALK ? 1.0f : 0.0f);
 	} else {
-		c.accel = (held & (KEY_UP | KEY_A)) ? 1.0f : 0.0f;
-		c.brake = (held & (KEY_DOWN | KEY_B)) ? 1.0f : 0.0f;
-		c.handbrake = held & KEY_R;
+		c.accel = (held & (input::UP | input::PRIMARY)) ? 1.0f : 0.0f;
+		c.brake = (held & (input::DOWN | input::SECONDARY)) ? 1.0f : 0.0f;
+		c.handbrake = held & input::AIM;
 		c.horn = pad::hornHeld();
 	}
 	if (pd.enterExitJustDown) s_wantExit = true;
@@ -1269,7 +1270,7 @@ static bool carStep() {
 		// scripted stick (camera-relative, like the real pad)
 		float w[3];
 		veh::toWorld(*v, door, w);
-	const float dx = w[0] - g.x, dy = w[1] - g.y, d = hw_sqrtf(dx * dx + dy * dy);
+	const float dx = w[0] - g.x, dy = w[1] - g.y, d = math_backend::squareRoot(dx * dx + dy * dy);
 		const float reach = s_style == ES_DIRECT ? 1.2f : 0.45f;
 		if (d < reach || s_taskSteps > 240) {
 			pad::setOverride(nullptr);
@@ -1358,7 +1359,7 @@ void explosionDamage(float x, float y, float, float damage) {
 	g.health -= damage;
 	if (g.health < 0.0f) g.health = 0.0f;
 	if (s_carTask != CT_NONE) return;
-	const float dx = g.x - x, dy = g.y - y, d = hw_sqrtf(dx * dx + dy * dy) + 0.1f;
+	const float dx = g.x - x, dy = g.y - y, d = math_backend::squareRoot(dx * dx + dy * dy) + 0.1f;
 	s_action = ACT_GLIDE;
 	s_jumpVX = dx / d * 6.0f;
 	s_jumpVY = dy / d * 6.0f;
@@ -1473,7 +1474,7 @@ static void updateCarCamera(const veh::Vehicle& v, bool looking) {
 	const vehmdl::Model* m = vehmdl::get(v.model);
 	const float len = m ? m->bmax[1] - m->bmin[1] : 4.5f;
 	const float top = m ? m->bmax[2] : 1.0f;
-	const float sp = hw_sqrtf(v.moveSpeed[0] * v.moveSpeed[0] + v.moveSpeed[1] * v.moveSpeed[1]);
+	const float sp = math_backend::squareRoot(v.moveSpeed[0] * v.moveSpeed[0] + v.moveSpeed[1] * v.moveSpeed[1]);
 	const bool flying = v.cls == veh::CLS_HELI || v.cls == veh::CLS_PLANE;
 	float target = veh::heading(v);
 	if (sp > 0.05f && v.speedFwd > 0.0f && v.cls != veh::CLS_HELI) target = trig::atan2(-v.moveSpeed[0], v.moveSpeed[1]);

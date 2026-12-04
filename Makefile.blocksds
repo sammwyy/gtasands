@@ -11,7 +11,7 @@ EMU ?= melonds
 DLDI ?= tools/dldi/r4tfv2.dldi
 OUT := build/tmp/$(MODE)-$(STORAGE)
 SPECS := $(BLOCKSDS)/sys/crts/$(if $(filter dsi,$(MODE)),dsi,ds)_arm9.specs
-FLAGS := -marm -mcpu=arm946e-s+nofp -ffunction-sections -fdata-sections -DARM9 -Isrc -isystem $(BLOCKSDS)/libs/libnds/include -specs=$(SPECS)
+FLAGS := -marm -mcpu=arm946e-s+nofp -ffunction-sections -fdata-sections -DARM9 -I. -Isrc -Iplatform/nds -isystem $(BLOCKSDS)/libs/libnds/include -specs=$(SPECS)
 ifeq ($(MODE),dsi)
 FLAGS += -DGTASADS_DSI
 endif
@@ -32,16 +32,17 @@ ifeq ($(CUTSKIPTEST),1)
 FLAGS += -DGTASADS_CUTSKIPTEST
 endif
 rwildcard = $(foreach d,$(wildcard $(1:=/*)),$(call rwildcard,$d,$2) $(filter $(subst *,%,$2),$d))
-SOURCES := $(call rwildcard,src,*.cpp)
+SOURCES := $(call rwildcard,src,*.cpp) $(call rwildcard,platform/nds,*.cpp)
 OBJECTS := $(patsubst %.cpp,$(OUT)/%.o,$(SOURCES))
 NITRO_FILES := $(if $(filter rom,$(STORAGE)),$(call rwildcard,nitrofs,*))
 ELF := $(OUT)/gtasads.elf
-ROM := build/$(if $(filter rom,$(STORAGE)),fat-,)gtasads.$(if $(filter dsi,$(MODE)),dsi,nds)
+ROM := $(if $(ROM_OUT),$(ROM_OUT),build/$(if $(filter rom,$(STORAGE)),fat-,)gtasads.$(if $(filter dsi,$(MODE)),dsi,nds))
 SOURCE ?= game
 ASSET_OUT ?= nitrofs
+HOST_EXE := $(if $(filter Windows_NT,$(OS)),.exe,)
 WASM_IMAGE ?= emscripten/emsdk@sha256:644883f58ca15c38c8be59b3a727ba0eff347729bc31d50a3348a6c9ed92bc07
 WASM_SOURCES := $(wildcard tools/portable/*.c tools/portable/*.h tools/portable/vendor/*) tools/portable/Makefile
-ASSET_DEPS := web/resources.json resources.toml tools/export_web_manifest.mjs tools/assets.mjs $(wildcard web/*.mjs) $(WASM_SOURCES) web/assets.mjs web/assets.wasm
+ASSET_DEPS := web/resources.json resources.toml tools/portable/Makefile $(WASM_SOURCES)
 define build_wasm
 	@if command -v emcc >/dev/null 2>&1; then \
 		$(MAKE) -f tools/portable/Makefile $(1) web/assets.mjs; \
@@ -54,14 +55,15 @@ define build_wasm
 endef
 web/assets.mjs web/assets.wasm &: $(WASM_SOURCES)
 	$(call build_wasm,$(if $(wildcard web/assets.wasm),,-B))
-web/resources.json: resources.toml tools/export_web_manifest.mjs
-	node tools/export_web_manifest.mjs
+web/resources.json: resources.toml tools/portable/asset_manifest.c
+	@$(MAKE) -f tools/portable/Makefile web/resources.json
 ifeq ($(ASSETS),0)
 nitrofs/.stamp:
 	@mkdir -p nitrofs && touch $@
 else
 nitrofs/.stamp: $(ASSET_DEPS)
-	node --max-old-space-size=4096 tools/assets.mjs build --source "$(SOURCE)" --output nitrofs
+	@$(MAKE) -f tools/portable/Makefile build/asset_build$(HOST_EXE)
+	build/asset_build$(HOST_EXE) --source "$(SOURCE)" --output nitrofs
 endif
 .PHONY: all build build-ds build-dsi build-sd-ds build-sd-dsi build-quick stage-sd sdcard dldi sd run run-ds run-sd run-sd-ds assets sync radio-sync radio-assets package-sd force
 .DEFAULT_GOAL := all
@@ -79,21 +81,21 @@ build-sd-dsi:
 build-quick:
 	@$(MAKE) -f Makefile.blocksds --no-print-directory QUICKTEST=1 build
 assets:
-	@$(MAKE) -f Makefile.blocksds web/resources.json web/assets.wasm
-	node --max-old-space-size=4096 tools/assets.mjs build --source "$(SOURCE)" --output "$(ASSET_OUT)"
+	@$(MAKE) -f tools/portable/Makefile web/resources.json build/asset_build$(HOST_EXE)
+	build/asset_build$(HOST_EXE) --source "$(SOURCE)" --output "$(ASSET_OUT)"
 sync:
 	@if [ "$(SOURCE)" = "game" ]; then echo 'Use make sync SOURCE="/path/to/GTA San Andreas"' >&2; exit 1; fi
-	node tools/assets.mjs sync --source "$(SOURCE)" --output game
+	@$(MAKE) -f tools/portable/Makefile web/resources.json build/asset_build$(HOST_EXE)
+	build/asset_build$(HOST_EXE) sync --source "$(SOURCE)" --output game
 radio-sync:
 	@if [ "$(SOURCE)" = "game" ]; then echo 'Use make radio-sync SOURCE="/path/to/GTA San Andreas"' >&2; exit 1; fi
-	node tools/assets.mjs sync --source "$(SOURCE)" --output game --section radio_streams
+	@$(MAKE) -f tools/portable/Makefile web/resources.json build/asset_build$(HOST_EXE)
+	build/asset_build$(HOST_EXE) sync --source "$(SOURCE)" --output game --section radio_streams
 radio-assets:
-	@$(MAKE) -f Makefile.blocksds web/assets.wasm
-	node --max-old-space-size=4096 tools/assets.mjs build --source game --output build/radio/gtasads --section radio_streams
+	@$(MAKE) -f tools/portable/Makefile web/resources.json build/asset_build$(HOST_EXE)
+	build/asset_build$(HOST_EXE) --source game --output build/radio/gtasads --section radio_streams
 package-sd:
-	@if [ -z "$(ROM)" ] || [ -z "$(ZIP)" ]; then echo 'Use make package-sd SOURCE="/path/to/GTA SA" ROM=build/gtasads.nds ZIP=build/gtasads.zip' >&2; exit 1; fi
-	@$(MAKE) -f Makefile.blocksds web/assets.wasm
-	node --max-old-space-size=4096 tools/assets.mjs build --source "$(SOURCE)" --output build/package/gtasads --rom "$(ROM)" --zip "$(ZIP)"
+	@echo 'CLI builds produce ROM + assets directories; ZIP export is available in the browser only.' >&2; exit 2
 stage-sd: nitrofs/.stamp
 	@mkdir -p build/gtasads
 	@cp -au nitrofs/. build/gtasads/
@@ -102,13 +104,17 @@ sdcard: build-sd-ds build-sd-dsi stage-sd
 sd: sdcard
 dldi: build-sd-ds build-sd-dsi
 run: build-dsi
-	node tools/run.mjs dsi rom "$(EMU)"
+	@$(MAKE) -f tools/portable/Makefile build/asset_run
+	build/asset_run dsi rom "$(EMU)"
 run-ds: build-ds
-	node tools/run.mjs ds rom "$(EMU)"
+	@$(MAKE) -f tools/portable/Makefile build/asset_run
+	build/asset_run ds rom "$(EMU)"
 run-sd: build-sd-dsi stage-sd
-	node tools/run.mjs dsi sd "$(EMU)"
+	@$(MAKE) -f tools/portable/Makefile build/asset_run
+	build/asset_run dsi sd "$(EMU)"
 run-sd-ds: build-sd-ds stage-sd
-	node tools/run.mjs ds sd "$(EMU)"
+	@$(MAKE) -f tools/portable/Makefile build/asset_run
+	build/asset_run ds sd "$(EMU)"
 single: $(ROM)
 force:
 $(OUT)/.optsig: force
@@ -117,9 +123,13 @@ $(OUT)/.optsig: force
 $(OUT)/src/%.o: src/%.cpp $(OUT)/.optsig
 	@mkdir -p $(dir $@)
 	$(CXX) $(FLAGS) -std=gnu++17 -fno-rtti -fno-exceptions -Wall -Wextra -MMD -MP -c $< -o $@
+$(OUT)/platform/nds/%.o: platform/nds/%.cpp $(OUT)/.optsig
+	@mkdir -p $(dir $@)
+	$(CXX) $(FLAGS) -std=gnu++17 -fno-rtti -fno-exceptions -Wall -Wextra -MMD -MP -c $< -o $@
 $(ELF): $(OBJECTS)
 	$(CXX) $(OBJECTS) -marm -mcpu=arm946e-s+nofp -specs=$(SPECS) -L$(BLOCKSDS)/libs/libnds/lib -Wl,-Map,$(OUT)/gtasads.map -Wl,-u,gettimeofday -Wl,--start-group -lnds9 -lstdc++ -lc -lm -Wl,--end-group -o $@
 $(ROM): $(ELF) icon.bmp $(if $(filter rom,$(STORAGE)),nitrofs/.stamp $(NITRO_FILES))
+	@mkdir -p $(dir $@)
 	$(BLOCKSDS)/tools/ndstool/ndstool -c $@ -9 $< -7 $(BLOCKSDS)/sys/arm7/main_core/arm7_minimal.elf -b icon.bmp "GTA: San Andreas DS;Port by Sammwy" $(if $(filter rom,$(STORAGE)),-d nitrofs)
 ifeq ($(STORAGE),sd)
 	$(BLOCKSDS)/tools/dlditool/dlditool $(DLDI) $@

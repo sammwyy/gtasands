@@ -19,6 +19,7 @@
 #include "game/trig.h"
 #include "game/vehicledata.h"
 #include "game/vehicleint.h"
+#include "game/vehiclemodel.h"
 #include "game/waterlevel.h"
 #include "hud/hud.h"
 #include "platform/timing.h"
@@ -66,13 +67,13 @@ int count() {
 
 bool isRemote(int id) { return id == 441 || id == 464 || id == 465 || id == 501 || id == 564 || id == 594; }
 
-static Class classOf(const ds::VehInfo& h) {
+static Class classOf(const vehdata::Info& h) {
 	switch (h.type) {
-	case ds::VEH_BIKE: case ds::VEH_BMX: return CLS_BIKE;
-	case ds::VEH_BOAT: return CLS_BOAT;
-	case ds::VEH_HELI: case ds::VEH_FHELI: return CLS_HELI;
-	case ds::VEH_PLANE: case ds::VEH_FPLANE: return h.extKind == ds::VEHEXT_BOAT ? CLS_BOAT : CLS_PLANE;   // Skimmer floats
-	case ds::VEH_TRAIN: return CLS_TRAIN;
+	case vehdata::VEH_BIKE: case vehdata::VEH_BMX: return CLS_BIKE;
+	case vehdata::VEH_BOAT: return CLS_BOAT;
+	case vehdata::VEH_HELI: case vehdata::VEH_FHELI: return CLS_HELI;
+	case vehdata::VEH_PLANE: case vehdata::VEH_FPLANE: return h.extKind == vehdata::EXT_BOAT ? CLS_BOAT : CLS_PLANE;
+	case vehdata::VEH_TRAIN: return CLS_TRAIN;
 	default: return CLS_AUTOMOBILE;
 	}
 }
@@ -172,8 +173,9 @@ int spawn(int vehIndex, float x, float y, float z, float hdg, int colour, const 
 int spawnInFront(int index) {
 	player::State& p = player::g;
 	const uint8_t t = vehdata::type(index);
-	const bool plane = t == ds::VEH_PLANE || t == ds::VEH_FPLANE, heli = t == ds::VEH_HELI || t == ds::VEH_FHELI;
-	const float d = plane ? 14.0f : heli || t == ds::VEH_TRAIN ? 10.0f : t == ds::VEH_BOAT ? 8.0f : 6.0f;
+	const bool plane = t == vehdata::VEH_PLANE || t == vehdata::VEH_FPLANE;
+	const bool heli = t == vehdata::VEH_HELI || t == vehdata::VEH_FHELI;
+	const float d = plane ? 14.0f : heli || t == vehdata::VEH_TRAIN ? 10.0f : t == vehdata::VEH_BOAT ? 8.0f : 6.0f;
 	const float hdg = p.heading + 1.5708f;
 	float x = p.x - sinf(p.heading) * d, y = p.y + cosf(p.heading) * d, z = p.z + 1.0f;
 	float sx, sy, sz;
@@ -185,7 +187,7 @@ int spawnInFront(int index) {
 		return spawn(index, sx, sy, sz + 0.5f, hdg);
 	}
 	if (plane || heli || !col::available()) return spawn(index, x, y, z, hdg);
-	const float half = t == ds::VEH_BIKE || t == ds::VEH_BMX ? 1.0f : 2.4f;
+	const float half = t == vehdata::VEH_BIKE || t == vehdata::VEH_BMX ? 1.0f : 2.4f;
 	const float ax = -sinf(hdg), ay = cosf(hdg);   // the body's long axis
 	static const float k_turn[] = { 0.0f, 0.45f, -0.45f, 0.9f, -0.9f, 3.1416f, 2.5f, -2.5f };
 	for (float dist : { d, d + 2.5f, d - 1.5f }) {
@@ -242,9 +244,9 @@ void setDriver(int id, bool isPlayer) {
 	v->npcDriver = false;
 	if (isPlayer) v->playerOwned = true;
 	if (isPlayer && !v->engineOn) {
-		v->engineOn = v->type != ds::VEH_BMX;   // CAEVehicleAudioEntity::JustGotInVehicleAsDriver -> AE_START_ENGINE
+		v->engineOn = v->type != vehdata::VEH_BMX;   // CAEVehicleAudioEntity::JustGotInVehicleAsDriver -> AE_START_ENGINE
 		if (v->engineOn) aeveh::event(v->audio, aeveh::EV_START_ENGINE, v->pos[0], v->pos[1], v->pos[2]);
-		if (v->type == ds::VEH_BMX) v->engineOn = true;   // pedals: "engine" = the rider
+		if (v->type == vehdata::VEH_BMX) v->engineOn = true;   // pedals: "engine" = the rider
 	}
 	Car& c = g_cars[id];
 	if (!isPlayer) {
@@ -551,13 +553,15 @@ static bool inRange(const Vehicle& v) {
 	return dx * dx + dy * dy < ACTIVE_RANGE * ACTIVE_RANGE;
 }
 
-static float roadX(const ds::PathNode* n) { return n->x * 0.125f; }
-static float roadY(const ds::PathNode* n) { return n->y * 0.125f; }
-static bool roadOpen(const ds::PathNode* n) { return n && !(n->flags & (ds::ROAD_SWITCHED_OFF | ds::ROAD_BLOCK | ds::ROAD_WATER)); }
+static float roadX(const peddata::PathNode* n) { return n->x * 0.125f; }
+static float roadY(const peddata::PathNode* n) { return n->y * 0.125f; }
+static bool roadOpen(const peddata::PathNode* n) {
+	return n && !(n->flags & (peddata::ROAD_SWITCHED_OFF | peddata::ROAD_BLOCK | peddata::ROAD_WATER));
+}
 
-static int trafficModel(const ds::PedZone* zone) {
+static int trafficModel(const peddata::Zone* zone) {
 	if (!zone) return -1;
-	ds::PopRow row;
+	peddata::PopRow row;
 	const int wd = player::g_weekday, hour = (int)player::g_clockH;
 	const int weekend = wd == 7 || wd == 0 ? 1 : wd == 1 ? hour < 20 : wd == 6 ? hour >= 20 : 0;
 	if (!peddata::popRow(zone->popType, weekend, hour / 2, row) || !row.maxCars) return -1;
@@ -588,18 +592,18 @@ static int trafficModel(const ds::PedZone* zone) {
 		const int n = peddata::carGroupSize(group);
 		if (!n) continue;
 		const int index = peddata::carGroupMember(group, rand() % n);
-		if (vehdata::type(index) == ds::VEH_CAR || vehdata::type(index) == ds::VEH_MTRUCK) return index;
+		if (vehdata::type(index) == vehdata::VEH_CAR || vehdata::type(index) == vehdata::VEH_MTRUCK) return index;
 	}
 	return -1;
 }
 
 static int chooseRoad(int from, int at) {
-	const ds::PathNode* n = peddata::roadNode(at);
+	const peddata::PathNode* n = peddata::roadNode(at);
 	if (!roadOpen(n)) return -1;
 	int pick = -1, choices = 0;
 	for (int k = 0; k < n->numLinks; k++) {
 		const int b = peddata::roadLink(n, k);
-		const ds::PathNode* to = peddata::roadNode(b);
+		const peddata::PathNode* to = peddata::roadNode(b);
 		if (!roadOpen(to) || b == from) continue;
 		const float dx = roadX(to) - roadX(n), dy = roadY(to) - roadY(n);
 		if (dx * dx + dy * dy < 1.0f || fabsf(to->z - n->z) > sqrtf(dx * dx + dy * dy) * 4.0f) continue;
@@ -618,8 +622,8 @@ static void nextRoad(Car& c) {
 
 static void driveTraffic(Car& c, bool physics) {
 	Vehicle& v = c.v;
-	const ds::PathNode* a = peddata::roadNode(c.roadFrom);
-	const ds::PathNode* b = peddata::roadNode(c.roadTo);
+	const peddata::PathNode* a = peddata::roadNode(c.roadFrom);
+	const peddata::PathNode* b = peddata::roadNode(c.roadTo);
 	if (!roadOpen(a) || !roadOpen(b)) { v.npcDriver = false; return; }
 	float sx = roadX(b) - roadX(a), sy = roadY(b) - roadY(a);
 	const float length = sqrtf(sx * sx + sy * sy);
@@ -629,7 +633,7 @@ static void driveTraffic(Car& c, bool physics) {
 	if (tx * tx + ty * ty < 9.0f) { nextRoad(c); return; }
 	if (c.roadNext < 0) c.roadNext = (int16_t)chooseRoad(c.roadFrom, c.roadTo);
 	float corner = 0.0f;
-	const ds::PathNode* next = peddata::roadNode(c.roadNext);
+	const peddata::PathNode* next = peddata::roadNode(c.roadNext);
 	if (next) {
 		const float nx = roadX(next) - roadX(b), ny = roadY(next) - roadY(b);
 		const float nl = sqrtf(nx * nx + ny * ny);
@@ -752,7 +756,7 @@ static void spawnTraffic() {
 	s_stats.trafficAttempts++;
 	int cand[64], nc = 0;
 	peddata::forRoadNodesNear(player::g.x, player::g.y, 72.0f, [&](int i) {
-		const ds::PathNode* a = peddata::roadNode(i);
+		const peddata::PathNode* a = peddata::roadNode(i);
 		if (!roadOpen(a) || !a->numLinks || !(a->flags >> 4)) return true;
 		if (nc < 64) cand[nc] = i;
 		else {
@@ -767,9 +771,9 @@ static void spawnTraffic() {
 	for (int pass = 0; pass < 2; pass++)
 	for (int tryNode = 0; tryNode < attempts; tryNode++) {
 		const int from = cand[rand() % (nc < 64 ? nc : 64)];
-		const ds::PathNode* a = peddata::roadNode(from);
+		const peddata::PathNode* a = peddata::roadNode(from);
 		const int to = peddata::roadLink(a, rand() % a->numLinks);
-		const ds::PathNode* b = peddata::roadNode(to);
+		const peddata::PathNode* b = peddata::roadNode(to);
 		if (!roadOpen(b) || !(b->flags >> 4)) continue;
 		const float sx = roadX(b) - roadX(a), sy = roadY(b) - roadY(a);
 		const float length = sqrtf(sx * sx + sy * sy);
@@ -833,17 +837,20 @@ bool prepareCutscene(int id) {
 	Vehicle* v = get(id);
 	if (!v) return false;
 	Car& c = g_cars[id];
+	c.cutscene = true;
 	if (!c.placed && vehmdl::ready(v->model)) setupFromModel(c);
 	return c.placed;
 }
 
-void positionCutscene(int id, float x, float y, float z, float heading) {
+void positionCutscene(int id, float x, float y, float z, const float right[3], const float fwd[3], const float up[3]) {
 	Vehicle* v = get(id);
 	if (!v) return;
 	v->pos[0] = x; v->pos[1] = y; v->pos[2] = z;
-	const float s = sinf(heading), c = cosf(heading);
-	v->fwd[0] = -s; v->fwd[1] = c; v->fwd[2] = 0.0f;
-	v->right[0] = c; v->right[1] = s; v->right[2] = 0.0f;
+	for (int k = 0; k < 3; k++) {
+		v->right[k] = right[k];
+		v->fwd[k] = fwd[k];
+		v->up[k] = up[k];
+	}
 	pull(g_cars[id]);
 }
 
@@ -904,7 +911,7 @@ void update() {
 		p.gas = v.cls == CLS_HELI || v.cls == CLS_PLANE ? clampf(c.pad.accel - c.pad.brake, -1.0f, 1.0f) * (v.engineOn ? 1.0f : 0.0f) : v.gas;
 		p.gear = v.gear;
 		p.numGears = c.h.numGears;
-		p.engineOn = v.engineOn && v.type != ds::VEH_BMX;
+		p.engineOn = v.engineOn && v.type != vehdata::VEH_BMX;
 		p.player = v.status == STATUS_PLAYER;
 		p.wrecked = v.status == STATUS_WRECKED;
 		p.horn = v.horn && v.cls != CLS_HELI && v.cls != CLS_PLANE;
@@ -1083,8 +1090,8 @@ static int drawCar(Car& c, const View& w) {
 			const float R[9] = { cz, sz, 0.0f, -cx * sz, cx * cz, sx, sx * sz, -sx * cz, cx };
 			const float rad = m.wheelRadius[front ? 0 : 1];
 			const float lz = fx::toFloat(c.lineStart[i].z), ll = fx::toFloat(c.lineLen[i]);
-			float z = m.wheelPos[i][2] + fx::toFloat(c.k.suspLower);
-			if (c.frac[i] < fx::ONE) z = lz - fx::toFloat(c.frac[i]) * ll + rad;
+			float z = c.cutscene ? m.wheelPos[i][2] : m.wheelPos[i][2] + fx::toFloat(c.k.suspLower);
+			if (!c.cutscene && c.frac[i] < fx::ONE) z = lz - fx::toFloat(c.frac[i]) * ll + rad;
 			const bool burst = v.burst & (1u << i);
 			s32 M[12];
 			for (int k = 0; k < 9; k++) M[k] = (s32)(R[k] * sc * (burst && (k % 3) == 2 ? 0.75f : 1.0f) * 4096.0f);
@@ -1180,7 +1187,9 @@ void draw(const View& w) {
 		// behind the camera (and not right next to it)
 		const float rad = fx::toFloat(c.radius);
 		const float front = dx * fx_ + dy * fy_;
-		if (front < -6.0f - rad || fabsf(dx * fy_ - dy * fx_) > fmaxf(front, 0.0f) * 1.15f + rad + 5.0f)
+		const float backPad = c.cutscene ? 1.5f : 6.0f;
+		const float sidePad = c.cutscene ? 2.0f : 5.0f;
+		if (front < -backPad - rad || fabsf(dx * fy_ - dy * fx_) > fmaxf(front, 0.0f) * 1.15f + rad + sidePad)
 			continue;
 		const bool wreck = v.status == STATUS_WRECKED;
 		if (wreck != wreckLight) {

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <nds/ndstypes.h>
+#include "engine/types.h"
 
 // CTimeCycle + CColourSet port (TimeCycle.cpp, Collision/ColourSet.cpp).
 // timecyc.dat holds 8 time samples x 23 weathers; every frame the two

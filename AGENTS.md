@@ -1,7 +1,7 @@
 # gtasads - GTA San Andreas port to Nintendo DS
 
 C++17 ARM9 homebrew (BlocksDS/libnds/picolibc), porting the gta-reversed decompilation, with a
-Node/C-WASM asset pipeline that converts the PC game files into DS-native formats packed in NitroFS.
+C/WASM asset pipeline that converts the PC game files into DS-native formats packed in NitroFS.
 
 **Read `ARCHITECTURE.md` first** - it maps every directory/system (frame loop, render engine and
 DS hardware rules, time cycle/weather/sky, player/camera/anims, HUD, loading jobs, memory,
@@ -31,21 +31,40 @@ at the spawn (~15-25 while driving).
   `Makefile` dispatches to `Makefile.blocksds`; there is no devkitPro build.
 - Emulator: melonDS at `~/bin/melonds` (AppImage wrapper). Override with `EMU=...`. It ignores
   SIGTERM sometimes: use `timeout -s INT` and `pkill -f -i melonds` if a run hangs around.
-- Node 22 is used for asset builds, emulator profiles and browser-side tests.
+- Native C builds, exports the browser manifest and configures emulator profiles;
+  Node is not required for the CLI or the Pages deployment. Browser-specific
+  JavaScript remains; optional legacy diagnostics and browser parity tests use Node.
   Emscripten builds the shared C/WASM converters; `make` uses a pinned Docker
-  image if `emcc` is unavailable. The Node tests keep frozen reference hashes
-  for converter parity; diagnostics and production builds run without Python.
+  image if `emcc` is unavailable.
 - PC game: `/mnt/c/Program Files (x86)/Steam/steamapps/common/Grand Theft Auto San Andreas`
   (heavily modded: SAMP, CLEO, modloader, ENB; `gta3.img` stock, some `data/` files are not,
   e.g. `timecyc.dat`).
 
 ## Build / run
+- Target harness: `./build.sh list`, `./build.sh nds|dsi` (build shorthand),
+  `./build.sh assets nds|dsi|linux|windows
+  --source game`, `./build.sh build nds|dsi|linux|windows --source game`.
+  Outputs: `build/<target>/gtasads.nds|dsi` plus `build/<target>/gtasads/`.
+  Windows uses `build.cmd` with MinGW-w64 GCC and GNU Make for asset conversion;
+  the BlocksDS toolchain is also required to compile DS ROMs.
+  Profiles live in `profiles/*.conf`; `make -f tools/portable/Makefile
+  web/profiles.json` exports browser choices. The experimental PC runtime
+  builds `build/linux/gtasa` or `build/windows/gtasa.exe`, reading original
+  assets at runtime without conversion; run with the game directory as its
+  argument. It currently explores the original world, not the full DS
+  gameplay loop. Browser PC ZIPs include originals only, no executable.
+  DS/DSi use the native C planner and converters.
+  PC links shared input, movement, animation sampling/slots, GXT and zones.
+  DPED/DVEH parsing and character/map rendering still require backend work;
+  the remaining gameplay loop is not yet shared by the PC executable.
+  Windows cross-compiles those C++ sources with Clang's MinGW target and links
+  them with MinGW GCC (no C++ standard library dependency in that slice).
 - `make build -j16` -> `build/fat-gtasads.nds`, `build/fat-gtasads.dsi`,
   `build/gtasads.nds`, `build/gtasads.dsi`, `build/gtasads/` (SD assets).
   `fat-` means assets embedded in the ROM; the unprefixed variants need `build/gtasads/`
   copied to the SD root. `.dsi` boots DSi mode and gets ~16 MB RAM (STREAM TLSF
   uses the extra RAM) and the faster ARM9 clock. Runs the asset build
-  first if `web/resources.json`, `web/**.mjs`, `tools/assets.mjs`, or `tools/portable/**`
+  first if `resources.toml` or `tools/portable/**`
   changed. **Must stay warning-free** (`-Wall -Wextra`, libnds headers are `-isystem`).
 - `make ASSETS=0 build` skips the asset pipeline (fast code iteration).
   `make ASSETS=0 build-sd-dsi` builds one variant; other targets are `build-ds`,
@@ -70,11 +89,9 @@ at the spawn (~15-25 while driving).
   The embedded variant uses an empty SD root and reads assets from NitroFS.
 - `make sync SOURCE="/path/to/GTA San Andreas"` stages original files in `game/`.
   `make assets` builds from `game/`; `make assets SOURCE="..."` builds directly
-  from the PC installation. `make package-sd SOURCE="..." ROM=build/gtasads.nds
-  ZIP=build/gtasads.zip` creates an SD ZIP. Conversion rules live in
-  `resources.toml`; `tools/export_web_manifest.mjs` generates
-  `web/resources.json` for the CLI and browser (also refreshed automatically by
-  `tools/assets.mjs`).
+  from the PC installation. ZIP export is browser-only. Conversion rules live in
+  `resources.toml`; the C tool `build/asset_manifest` generates
+  `web/resources.json` for the CLI and browser (refreshed automatically by Make).
 - Full radio is SD-only: `make radio-sync` copies the original PC station packs,
   `make radio-assets` converts them to `build/radio/gtasads/`, then `make stage-sd`
   stages them with normal assets in `build/gtasads/`. Neither the default asset
@@ -94,7 +111,7 @@ at the spawn (~15-25 while driving).
   timeout -s INT 35 make $F run-sd-ds
   strings build/emulator/ds-sd/dldi.bin | grep -E "hudok|^sky:|fps=|^log:" | grep -v %
   ```
-  `tools/run.mjs` creates an isolated melonDS profile with `[DLDI] Enable=true,
+  `build/asset_run` creates an isolated melonDS profile with `[DLDI] Enable=true,
   FolderSync=true, FolderPath=<repo>/build/emulator/ds-sd/sd-root, ImagePath=<repo>/build/emulator/ds-sd/dldi.bin` (SIGINT, not TERM:
   melonDS only writes the image on a clean exit). Recreate it if /tmp was wiped.
   For DSi use `build-sd-dsi` / `run-sd`. melonDS 1.1 has a DSi SD/MMC write
@@ -185,26 +202,24 @@ at the spawn (~15-25 while driving).
 ```
 make sync SOURCE="/path/to/GTA San Andreas"       # original install -> game/
 make assets                                       # game/ -> nitrofs/
-node tools/assets.mjs build --source game --output nitrofs --section models_loose
-node tools/assets.mjs list gta3_img -n 30
-node tools/assets.mjs info models/gta3.img:infernus.dff
-node tools/assets.mjs preview models/gta3.img:infernus.txd --section gta3_img
-make package-sd SOURCE="/path/to/GTA San Andreas" ROM=build/gtasads.nds ZIP=build/gtasads.zip
-node tools/assets.mjs build --package-only --output nitrofs --rom build/gtasads.nds --zip build/gtasads.zip
+build/asset_build --source game --output nitrofs --section models_loose
+build/asset_build --source game --output nitrofs --section world --force
+./build.sh build nds --source game                 # build/nds/gtasads.nds + gtasads/
+make -f tools/portable/Makefile web/resources.json # resources.toml -> browser rules
 ```
-Full builds use a section-level stat cache.
-Use `--section` while tuning; `--force` rebuilds selected sections,
-`--budget-mb N` overrides the default 448 MiB budget, and `--prune`
-explicitly removes obsolete CLI-tracked outputs. `node tools/assets.mjs report`
-reads the last full-build report. Current total ~389 MiB.
+Full builds use a section-level native stat cache. Use `--section` while
+tuning; `--force` rebuilds selected sections. Full builds enforce the
+`budget_mb` value in `resources.toml` (currently 448 MiB); they do not
+automatically delete obsolete outputs. Current total ~389 MiB.
 
 Portable asset converter: `make -f tools/portable/Makefile native` builds the
 shared C library and CLI tools; `make -f tools/portable/Makefile wasm` requires
 Emscripten. Run `node --test tools/tests/*.test.mjs` for CLI/browser helpers.
 The suite also checks frozen conversion reference hashes and native/WASM parity.
 `resources.toml` is the canonical conversion configuration. Run
-`node tools/export_web_manifest.mjs` to refresh `web/resources.json` for the
-browser; the Makefiles and Node CLI regenerate it when needed.
+`make -f tools/portable/Makefile web/resources.json` to refresh the browser
+manifest; Make regenerates it when the TOML changes. Optional legacy Node tests
+remain available for browser/native parity, but no production target invokes Node.
 
 ## Hardware budget (keep in mind for every decision)
 - ARM9 67 MHz, no FPU -> fixed point at runtime (20.12 / 4.12, libnds `f32`/`v16`/`t16`).
@@ -220,8 +235,8 @@ browser; the Makefiles and Node CLI regenerate it when needed.
 - New heavy init work = a resumable loading-screen job, never inline in a frame.
 - Never write VRAM C outside vblank (bottom screen) and never toggle 3D control/fog/clear registers
   mid-frame (use `video::setFog/setClearColor/setManualSort`).
-- Changing a binary layout: writer + `src/assets/ds_formats.h` + bump version.
-- Objects preserve their `src/` paths under `build/tmp/{ds,dsi}-{rom,sd}/`.
+- Changing a binary layout: writer + `platform/nds/assets/ds_formats.h` + bump version.
+- Objects preserve `src/` or `platform/nds/` paths under `build/tmp/{ds,dsi}-{rom,sd}/`.
 
 ## Roadmap (suggested order)
 1. World data + streaming: exterior and interior IPLs with HD/LOD links (ARCHITECTURE 6b),

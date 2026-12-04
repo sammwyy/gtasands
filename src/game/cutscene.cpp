@@ -19,9 +19,11 @@
 #include "game/text/gxt.h"
 #include "game/vehicle.h"
 #include "game/vehicledata.h"
+#include "game/vehiclemodel.h"
 #include "game/world.h"
 #include "hud/hud.h"
 #include "mem/mem.h"
+#include "platform/input.h"
 #include "platform/timing.h"
 #include "render/sprite2d.h"
 
@@ -35,8 +37,14 @@ static uint8_t s_stage;
 static int s_animBlock;
 static float s_offset[3], s_root[3], s_return[4];
 static uint32_t s_animTick;
+static constexpr int MAX_CAM_KEYS = 128;
+static constexpr float OBJ_Z_OFFSET = 1.0f; // CCutsceneMgr::SetupCutsceneToStart: ms_cutsceneOffset.z += 1.f
+
+struct ScalarKey { uint16_t time; float val, incoming, outgoing; bool inValid, outValid; };
+static ScalarKey s_scalar[2][MAX_CAM_KEYS];
+static uint8_t s_scalarCount[2];
 struct CamKey { uint16_t time; float xyz[3], incoming[3], outgoing[3]; bool inValid, outValid; };
-static CamKey s_camera[2][64];
+static CamKey s_camera[2][MAX_CAM_KEYS];
 static uint8_t s_camCount[2];
 struct Subtitle { uint16_t from, to; char key[16]; };
 static Subtitle s_subtitles[32];
@@ -80,10 +88,21 @@ static void positionCar(CarActor& car, uint32_t time) {
 	if (car.id < 0 || !car.clip) return;
 	s32 pos[3], quat[4];
 	if (!anim::clipRootPose(animstore::entry(car.clip), time, pos, quat)) return;
+	const float qlen = sqrtf((float)quat[0] * quat[0] + (float)quat[1] * quat[1] +
+	                         (float)quat[2] * quat[2] + (float)quat[3] * quat[3]);
+	if (qlen > 1.0f) {
+		const float inv = 4096.0f / qlen;
+		for (int k = 0; k < 4; k++) quat[k] = (s32)((float)quat[k] * inv);
+	}
+	s32 m[9];
+	anim::quatToMat(quat, m);
+	const float right[3] = { m[0] / 4096.0f, m[1] / 4096.0f, m[2] / 4096.0f };
+	const float fwd[3] = { m[3] / 4096.0f, m[4] / 4096.0f, m[5] / 4096.0f };
+	const float up[3] = { m[6] / 4096.0f, m[7] / 4096.0f, m[8] / 4096.0f };
 	veh::positionCutscene(car.id, s_offset[0] + pos[0] / 4096.0f,
 	                      s_offset[1] + pos[1] / 4096.0f,
-	                      s_offset[2] + pos[2] / 4096.0f,
-	                      2.0f * atan2f((float)quat[2], (float)quat[3]));
+	                      s_offset[2] + OBJ_Z_OFFSET + pos[2] / 4096.0f,
+	                      right, fwd, up);
 }
 
 static void releaseCars() {
@@ -169,8 +188,17 @@ void stop() {
 	}
 }
 bool active() { return s_shots || s_original; }
+bool isOriginal() { return s_original; }
 bool takeNextOriginal() { const bool next = s_next; s_next = false; return next; }
 bool originalReady() { return s_ready && s_placed; }
+
+static void evalOriginalCam(uint32_t elapsed, float eye[3], float target[3], float* fovY, float* rollDeg);
+
+static void syncAnchor(uint32_t elapsed) {
+	float eye[3], target[3];
+	evalOriginalCam(elapsed, eye, target, nullptr, nullptr);
+	player::setCutsceneAnchor(target[0], target[1], target[2]);
+}
 
 void update(uint32_t keysDown) {
 	if (!active()) return;
@@ -182,14 +210,11 @@ void update(uint32_t keysDown) {
 			for (Actor& a : s_actors)
 				if (a.clip) anim::advance(a.player, dt);
 			for (int i = 0; i < s_numCars; i++) positionCar(s_cars[i], elapsed);
-			float x, y;
-			cj::rootDelta(x, y);
-			player::g.x += x;
-			player::g.y += y;
+			syncAnchor(elapsed);
 			s_animTick = elapsed;
 		}
 	}
-	if (elapsed > 12 && (keysDown & (KEY_START | KEY_A | KEY_B))) {
+	if (elapsed > 12 && (keysDown & (input::PAUSE | input::PRIMARY | input::SECONDARY))) {
 		hud::log("cutscene: skipped");
 		stop();
 	} else if (elapsed >= s_total) stop();
@@ -216,28 +241,66 @@ const char* caption() {
 	return s_shots[shotAt(elapsed)].caption;
 }
 
-bool view(float eye[3], float target[3]) {
+static float evalScalarTrack(int track, uint32_t elapsed, float fallback) {
+	const uint8_t count = s_scalarCount[track];
+	if (!count) return fallback;
+	const ScalarKey* keys = s_scalar[track];
+	int k = 0;
+	while (k + 1 < count && elapsed > keys[k + 1].time) k++;
+	const int next = k + 1 < count ? k + 1 : k;
+	const float t = next == k || keys[next].time == keys[k].time ? 0.0f :
+		(float)(elapsed - keys[k].time) / (keys[next].time - keys[k].time);
+	const bool spline = next != k && keys[k].outValid && keys[next].inValid;
+	const float u = 1.0f - t;
+	return spline ?
+		u * u * u * keys[k].val + 3.0f * u * u * t * keys[k].outgoing +
+		3.0f * u * t * t * keys[next].incoming + t * t * t * keys[next].val :
+		keys[k].val + (keys[next].val - keys[k].val) * t;
+}
+
+static void evalOriginalCam(uint32_t elapsed, float eye[3], float target[3], float* fovY, float* rollDeg) {
+	float* out[2] = { eye, target };
+	for (int track = 0; track < 2; track++) {
+		const CamKey* keys = s_camera[track];
+		int k = 0;
+		while (k + 1 < s_camCount[track] && elapsed > keys[k + 1].time) k++;
+		const int next = k + 1 < s_camCount[track] ? k + 1 : k;
+		const float t = next == k || keys[next].time == keys[k].time ? 0.0f :
+			(float)(elapsed - keys[k].time) / (keys[next].time - keys[k].time);
+		const bool spline = next != k && keys[k].outValid && keys[next].inValid;
+		const float u = 1.0f - t;
+		for (int j = 0; j < 3; j++)
+			out[track][j] = s_offset[j] + (spline ?
+				u * u * u * keys[k].xyz[j] + 3.0f * u * u * t * keys[k].outgoing[j] +
+				3.0f * u * t * t * keys[next].incoming[j] + t * t * t * keys[next].xyz[j] :
+				keys[k].xyz[j] + (keys[next].xyz[j] - keys[k].xyz[j]) * t);
+	}
+	if (fovY) {
+		// SA .dat stores horizontal FOV (degrees); convert to 4:3 vertical FOV for gluPerspective.
+		float fovH = evalScalarTrack(0, elapsed, 70.0f);
+		if (!isfinite(fovH) || fovH < 20.0f) fovH = 20.0f;
+		if (fovH > 110.0f) fovH = 110.0f;
+		float fy = 2.0f * atanf(tanf(fovH * (0.5f * 3.14159265f / 180.0f)) * (192.0f / 256.0f)) * (180.0f / 3.14159265f);
+		if (fy < 18.0f) fy = 18.0f;
+		if (fy > 85.0f) fy = 85.0f;
+		*fovY = fy;
+	}
+	if (rollDeg) {
+		float roll = evalScalarTrack(1, elapsed, 0.0f);
+		if (!isfinite(roll) || fabsf(roll) > 90.0f) roll = 0.0f;
+		*rollDeg = roll;
+	}
+}
+
+bool view(float eye[3], float target[3], float* fovY, float* rollDeg) {
 	if (!active()) return false;
 	uint32_t elapsed = timing::vblanks() - s_start;
 	if (s_original) {
-		float* out[2] = { eye, target };
-		for (int track = 0; track < 2; track++) {
-			const CamKey* keys = s_camera[track];
-			int k = 0;
-			while (k + 1 < s_camCount[track] && elapsed > keys[k + 1].time) k++;
-			const int next = k + 1 < s_camCount[track] ? k + 1 : k;
-			const float t = next == k || keys[next].time == keys[k].time ? 0.0f :
-				(float)(elapsed - keys[k].time) / (keys[next].time - keys[k].time);
-			const bool spline = next != k && keys[k].outValid && keys[next].inValid;
-			const float u = 1.0f - t;
-			for (int j = 0; j < 3; j++)
-				out[track][j] = s_offset[j] + (spline ?
-					u * u * u * keys[k].xyz[j] + 3.0f * u * u * t * keys[k].outgoing[j] +
-					3.0f * u * t * t * keys[next].incoming[j] + t * t * t * keys[next].xyz[j] :
-					keys[k].xyz[j] + (keys[next].xyz[j] - keys[k].xyz[j]) * t);
-		}
+		evalOriginalCam(elapsed, eye, target, fovY, rollDeg);
 		return true;
 	}
+	if (fovY) *fovY = 60.0f;
+	if (rollDeg) *rollDeg = 0.0f;
 	const uint8_t i = shotAt(elapsed);
 	const Shot& a = s_shots[i];
 	const Shot& b = s_shots[i + (i + 1 < s_count ? 1 : 0)];
@@ -253,7 +316,7 @@ static bool readTrack(FILE* f, int section) {
 	char line[256];
 	if (!fgets(line, sizeof line, f)) return false;
 	const int n = atoi(line);
-	if (n < 2 || n > 64) return false;
+	if (n < 2 || n > MAX_CAM_KEYS) return false;
 	for (int i = 0; i < n; i++) {
 		if (!fgets(line, sizeof line, f)) return false;
 		float v[10];
@@ -267,7 +330,18 @@ static bool readTrack(FILE* f, int section) {
 			if (!p) return false;
 			p++;
 		}
-		if (section >= 2) {
+		if (section < 2) {
+			ScalarKey& k = s_scalar[section][i];
+			if (!isfinite(v[0]) || v[0] < 0.0f || v[0] > 120.0f) return false;
+			k.time = (uint16_t)(v[0] * 60.0f + 0.5f);
+			if (!isfinite(v[1]) || fabsf(v[1]) > 360.0f) return false;
+			k.val = v[1];
+			k.incoming = v[2];
+			k.outgoing = v[3];
+			k.inValid = isfinite(k.incoming) && fabsf(k.incoming) <= 360.0f;
+			k.outValid = isfinite(k.outgoing) && fabsf(k.outgoing) <= 360.0f;
+			if (i && k.time < s_scalar[section][i - 1].time) return false;
+		} else {
 			CamKey& k = s_camera[section - 2][i];
 			if (!isfinite(v[0]) || v[0] < 0.0f || v[0] > 120.0f) return false;
 			k.time = (uint16_t)(v[0] * 60.0f + 0.5f);
@@ -285,12 +359,14 @@ static bool readTrack(FILE* f, int section) {
 			if (i && k.time < s_camera[section - 2][i - 1].time) return false;
 		}
 	}
-	if (section >= 2) s_camCount[section - 2] = (uint8_t)n;
+	if (section < 2) s_scalarCount[section] = (uint8_t)n;
+	else s_camCount[section - 2] = (uint8_t)n;
 	return fgets(line, sizeof line, f) && line[0] == ';';
 }
 
 bool preloadOriginal(const char* name) {
 	s_ready = false;
+	s_scalarCount[0] = s_scalarCount[1] = 0;
 	s_camCount[0] = s_camCount[1] = s_subCount = 0;
 	if (!name || strlen(name) > 16) return false;
 	for (const char* p = name; *p; p++)
@@ -333,12 +409,10 @@ bool preloadOriginal(const char* name) {
 	if (s_animBlock == animstore::NO_BLOCK) s_animBlock = animstore::openFile(path);
 	animstore::Clip* clip = animstore::acquire(s_animBlock, "csplay");
 	if (!clip) return false;
-	const ds::AnimEntry* anim = animstore::entry(clip);
-	const ds::AnimSeq* root = (const ds::AnimSeq*)(anim + 1);
-	const bool valid = anim->numSeqs && root->boneTag == 0 && root->hasTrans && root->numFrames;
+	s32 root[3];
+	const bool valid = anim::clipRootStart(animstore::entry(clip), root);
 	if (valid) {
-		const int16_t* first = (const int16_t*)(root + 1);
-		for (int i = 0; i < 3; i++) s_root[i] = ((int32_t)first[5 + i] << root->transShift) / 1024.0f;
+		for (int i = 0; i < 3; i++) s_root[i] = root[i] / 4096.0f;
 	}
 	animstore::release(clip);
 	s_ready = valid;
@@ -452,8 +526,7 @@ bool placeOriginal() {
 		s_return[3] = player::g.heading;
 		s_haveReturn = true;
 	}
-	player::teleport(s_offset[0] + s_root[0], s_offset[1] + s_root[1],
-	                 s_offset[2] + s_root[2], 0.0f);
+	syncAnchor(0);
 	s_placed = true;
 	return true;
 }
@@ -463,19 +536,28 @@ bool startOriginal() {
 	s_original = true;
 	s_animTick = 0;
 	cj::setCutsceneBlock(s_animBlock);
-	const cj::Clip pose{ "csplay", 1.0f, false, true, false, true, 0.0f };
-	cj::pose(&pose, 1);
+	cj::startCutsceneClip("csplay");
+	for (Actor& a : s_actors)
+		if (a.clip) anim::setTime(a.player, 0);
+	for (int i = 0; i < s_numCars; i++) positionCar(s_cars[i], 0);
+	syncAnchor(0);
 	peds::suspendForCutscene();
 	begin(s_total);
 	return true;
 }
 
+void drawPlayer(float x, float y, float z) {
+	if (!s_original) return;
+	cj::drawCutscene(s_offset[0] - x, s_offset[1] - y, s_offset[2] + OBJ_Z_OFFSET - z);
+}
+
 void drawActors(float x, float y, float z) {
 	if (!s_original) return;
-	float eye[3], target[3];
-	if (!view(eye, target)) return;
+	float eye[3], target[3], fovY = 60.0f;
+	if (!view(eye, target, &fovY)) return;
 	const float dir[3] = { target[0] - eye[0], target[1] - eye[1], target[2] - eye[2] };
 	const float dirLength = sqrtf(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+	const float coneTan = tanf(fovY * (0.5f * 3.14159265f / 180.0f)) * (256.0f / 192.0f) * 1.15f;
 	MATRIX_STORE = pedmodel::SLOT_VIEW;
 	for (Actor& a : s_actors) {
 		const pedmodel::Model* m = pedmodel::get(a.handle);
@@ -484,10 +566,11 @@ void drawActors(float x, float y, float z) {
 		if (dirLength > 0.001f && anim::rootTranslation(a.player, m->skel, a.player.time, root)) {
 			const float dx = s_offset[0] + root[0] / 4096.0f - eye[0];
 			const float dy = s_offset[1] + root[1] / 4096.0f - eye[1];
-			const float dz = s_offset[2] + root[2] / 4096.0f - eye[2];
+			const float dz = s_offset[2] + OBJ_Z_OFFSET + root[2] / 4096.0f - eye[2];
 			const float forward = (dx * dir[0] + dy * dir[1] + dz * dir[2]) / dirLength;
-			const float radius = forward * 1.4f + 3.0f;
-			if (forward < -3.0f || forward > 100.0f ||
+			const float pad = m->skel->numBones <= 4 ? 0.8f : 1.8f;
+			const float radius = (forward > 0.0f ? forward * coneTan : 0.0f) + pad;
+			if (forward < -pad || forward > 80.0f ||
 			    dx * dx + dy * dy + dz * dz - forward * forward > radius * radius) continue;
 		}
 		mem::Scratch scratch;
@@ -498,7 +581,7 @@ void drawActors(float x, float y, float z) {
 		const s32 weight = 4096;
 		anim::blendWorld(m->skel, &poses, &weight, 1, a.world);
 		MATRIX_RESTORE = pedmodel::SLOT_VIEW;
-		glTranslatef(s_offset[0] - x, s_offset[2] - z + m->lift, -(s_offset[1] - y));
+		glTranslatef(s_offset[0] - x, s_offset[2] + OBJ_Z_OFFSET - z, -(s_offset[1] - y));
 		glRotatef(-90.0f, 1.0f, 0.0f, 0.0f);
 		MATRIX_STORE = pedmodel::SLOT_ENTITY;
 		pedmodel::draw(*m, a.world);
@@ -506,6 +589,23 @@ void drawActors(float x, float y, float z) {
 	MATRIX_RESTORE = pedmodel::SLOT_VIEW;
 	pedmodel::endDraw();
 }
+
+#ifdef GTASADS_DEBUG
+uint32_t elapsed() { return active() ? timing::vblanks() - s_start : 0; }
+uint32_t total() { return s_total; }
+uint8_t stage() { return s_stage; }
+void debugSeek(uint32_t frame) {
+	if (!s_original) return;
+	if (frame > s_total) frame = s_total;
+	s_start = timing::vblanks() - frame;
+	s_animTick = frame;
+	cj::setCutsceneTime((int32_t)frame);
+	for (Actor& a : s_actors)
+		if (a.clip) anim::setTime(a.player, (int32_t)frame);
+	for (int i = 0; i < s_numCars; i++) positionCar(s_cars[i], frame);
+	syncAnchor(frame);
+}
+#endif
 
 void drawOverlay() {
 	if (!active()) return;

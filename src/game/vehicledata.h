@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 
-#include "assets/ds_formats.h"
+#include "game/vehicle_types.h"
 
 // CModelInfo (vehicle part) + cHandlingDataMgr + CVehicleModelInfo colours +
 // SurfaceInfos_c adhesion, all from data/vehicles.dveh (tools/portable/vehbuild.c,
@@ -20,14 +20,16 @@ int modelId(int i);
 uint8_t type(int i);
 int findModel(int modelId);              // -1 if not a vehicle
 // Reads record i (one small cached read). False if out of range / no file.
-bool read(int i, ds::VehInfo& out);
+bool read(int i, Info& out);
 // Every IDE vehicle type spawns; trailers and the fake aircraft (f_heli /
 // f_plane) cannot be entered.
 bool spawnable(int i);
 bool enterable(int i);
-// The open file's header / a raw read (waterlevel / train tracks tables).
-const ds::VehHeader* header();
-bool readAt(uint32_t offset, void* out, uint32_t size);
+int waterCount();
+bool readWater(WaterPolygon* out, int count);
+int trackCount();
+int trackNodeCount();
+bool readTracks(TrackInfo* tracks, TrackNode* nodes);
 
 // carcols.dat colour table (RGB)
 void colour(int index, uint8_t& r, uint8_t& g, uint8_t& b);

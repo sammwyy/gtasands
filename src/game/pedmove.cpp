@@ -1,104 +1,10 @@
 #include "game/pedmove.h"
-
-#include <math.h>
-#ifdef ARM9
-#include <nds/arm9/math.h>
-#endif
-#include "game/trig.h"
+#include "game/pedmove_internal.h"
 
 namespace pedmove {
 
-enum Phase : uint8_t { PH_IDLE, PH_START, PH_MOVE, PH_STOP };
-enum Slot : uint8_t { W_IDLE, W_WALK, W_RUN, W_SPRINT, W_START, W_STOP, W_TIRED, W_COUNT };
-
-// PlayerControlZelda: blend = |stick| / 60, so a full digital deflection
-// (128) asks for 2.13 = a run; the walk key caps it at 1.0. It moves toward
-// the target by at most 0.07 per CTimer step (1 step = 1/30 s).
-static constexpr float STICK_TO_BLEND = 1.0f / 60.0f;
-static constexpr float BLEND_RATE = 0.07f;
-static constexpr float BLEND_MAX = 2.0f;           // SetRealMoveAnim saturates at a full run
-// Turn speed toward m_fAimingRotation. Tuned to the PC feel: a 180 degree
-// about-face in ~0.3 s on foot, a touch quicker while aiming.
-static constexpr float TURN_RATE = 10.5f;          // rad/s
-static constexpr float TURN_RATE_AIM = 12.0f;
 // Clip weights chase their target at 8/s (~0.12 s crossfades).
 static constexpr float WEIGHT_RATE = 8.0f;
-
-static float wrap(float a) {
-	while (a > 3.14159265f) a -= 6.2831853f;
-	while (a < -3.14159265f) a += 6.2831853f;
-	return a;
-}
-
-static void approach(float& v, float target, float step) {
-	if (v < target) v = v + step < target ? v + step : target;
-	else if (v > target) v = v - step > target ? v - step : target;
-}
-
-static float stickLength(float x, float y) {
-#ifdef ARM9
-	return hw_sqrtf(x * x + y * y);
-#else
-	return sqrtf(x * x + y * y);
-#endif
-}
-
-void reset(State& s) {
-	s = {};
-	s.w[W_IDLE] = 1.0f;
-}
-
-bool control(State& s, const Input& in, float timestep, float& aimHeading) {
-	s.prevBlend = s.moveBlend;
-	float target = in.allowed && (in.walkLR != 0.0f || in.walkUD != 0.0f)
-	                   ? stickLength(in.walkLR, in.walkUD) * STICK_TO_BLEND : 0.0f;
-	if (in.pedWalk && target > 1.0f) target = 1.0f;
-	if (target <= 0.0f) {
-		// releasing the stick drops the blend at once (the stop clip and
-		// the weight crossfade smooth it, not the ratio)
-		s.moveBlend = 0.0f;
-		s.moveState = PEDMOVE_NONE;
-		return false;
-	}
-	if (target > BLEND_MAX) target = BLEND_MAX;
-	// stick in camera space: GetRadianAngleBetweenPoints(0,0,-x,y) - cam
-	const float ix = in.walkLR / 128.0f, iy = in.walkUD / 128.0f;
-	float sy, cy;
-	trig::sincos(in.camYaw, sy, cy);
-	const float dx = -sy * iy + cy * ix;
-	const float dy = cy * iy + sy * ix;
-	aimHeading = trig::atan2(-dx, dy);
-	approach(s.moveBlend, target, BLEND_RATE * timestep);
-	s.moveState = s.moveBlend > 1.0f ? PEDMOVE_RUN : PEDMOVE_WALK;
-	return true;
-}
-
-void turn(float& heading, float target, float dt, bool aiming) {
-	float d = wrap(target - heading);
-	const float maxTurn = (aiming ? TURN_RATE_AIM : TURN_RATE) * dt;
-	if (d > maxTurn) d = maxTurn;
-	if (d < -maxTurn) d = -maxTurn;
-	heading = wrap(heading + d);
-}
-
-void suspend(State& s) {
-	s.phase = PH_IDLE;
-	for (float& w : s.w) w = 0.0f;
-}
-
-void resume(State& s, bool moving) {
-	for (float& w : s.w) w = 0.0f;
-	s.phase = moving && s.moveBlend > 0.0f ? PH_MOVE : PH_IDLE;
-}
-
-float cycleWeight(const State& s, Cycle c) { return s.w[W_WALK + c]; }
-
-Cycle dominantCycle(const State& s) {
-	Cycle best = CYCLE_WALK;
-	for (int c = CYCLE_RUN; c <= CYCLE_SPRINT; c++)
-		if (s.w[W_WALK + c] > s.w[W_WALK + best]) best = (Cycle)c;
-	return best;
-}
 
 static float phaseOr(const PoseApi& api, const char* name, float fallback) {
 	const float p = api.phase(name);
@@ -174,16 +80,5 @@ void setRealMoveAnim(State& s, const cj::Motion& mo, bool sprinting, bool tired,
 	s.restartStart = s.restartStop = false;
 	api.pose(clips, n);
 }
-
-const char* phaseName(const State& s) {
-	static const char* const k[] = { "idle", "start", "move", "stop" };
-	return s.phase < 4 ? k[s.phase] : "?";
-}
-
-bool isRunning(const State& s) {
-	return s.phase == PH_MOVE && s.w[W_RUN] > s.w[W_SPRINT] && s.w[W_RUN] > 0.4f;
-}
-
-bool isSprinting(const State& s) { return s.w[W_SPRINT] > 0.5f; }
 
 }

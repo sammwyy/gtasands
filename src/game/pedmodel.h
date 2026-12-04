@@ -1,6 +1,6 @@
 #pragma once
 
-#include <nds/ndstypes.h>
+#include "engine/types.h"
 #include <stdint.h>
 
 #include "assets/model.h"

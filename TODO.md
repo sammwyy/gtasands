@@ -1,10 +1,39 @@
+# PC gameplay parity
+
+- [x] Build Linux/Windows native executables that read original IDE/IPL/IMG,
+  DFF and TXD data without copying or offline conversion.
+- [x] Move DS entry point, GX, sub-screen HUD, DS asset readers, audio I/O and
+  memory layout under `platform/nds/`; share integer types and game clock.
+- [x] Share input mapping, movement heading/blend and backend math between DS
+  and PC without duplicating those game rules.
+- [x] Separate animation evaluation and cache orchestration from the DS DANM
+  directory decoder and skeleton node layout. PC links an original-IFP reader
+  and the same evaluator; using them for character rendering is still pending.
+- [x] Share logical filesystem, GXT loading and zone lookup; PC uses original
+  `american.gxt`/`info.zon` data to show its current zone.
+- [x] Move DS DPED/DVEH decoding to the NDS backend with logical ped/vehicle
+  data types and keep shared zone, path, model selection and water-level rules.
+  PC original population, vehicle and water readers are still pending.
+- [x] Split skidmark state/fading from the NDS GX renderer and wrap elapsed
+  milliseconds in a platform clock contract.
+- [x] Separate the entry/exit transition state machine from the DS DENX
+  reader, GX marker/fade, and vblank timer.
+- [x] Separate collision BVH/stream/query rules from the DS DWLD reader and
+  GX debug overlay; PC original COL and world sector adapters remain.
+- [ ] Extract simulation from `src/game/world.cpp`, `player.cpp`, `vehicle.cpp`,
+  `peds.cpp` and their GX/DS-native asset calls into an engine linked by both
+  targets. The current PC executable is a world explorer, not the DS game.
+- [ ] Implement PC collision/ground queries, player animation, streamed
+  entities, vehicles, peds, HUD, menus, audio, missions and saves against the
+  original game data before calling the PC build a gameplay port.
+
 # Cinematics
 
 - [x] Extract selected original `CUTS.IMG` scenes and convert ANPK `.IFP` clips to streamed DANM; support the wider cutscene root translations in v3.
 - [x] Chain PROLOG1 (airport/area 14) into PROLOG3 (exterior/area 0) with bounded world/collision/cast/vehicle loading, original camera keys, timed GXT `INTRO1` captions and CUTSCENE audio tracks 706/708; skip and natural completion restore gameplay.
 - [x] Render original PROLOG1 steward/Bogman/suitcase and PROLOG3 gun/handcuff/cash/Gizmo props, stock Tenpenny/Hernandez/Pulaski meshes, and original taxi/cop-car DFFs with root tracks. Release scene references on completion.
-- [ ] Restore the missing backdrop/floor for the late PROLOG1 taxi shot: the current area-14 streamed map does not cover that cutscene camera location, so the cast/vehicle can appear against sky.
-- [ ] Apply original camera FOV/roll, vehicle wheel/door/body tracks, and correct prop attachments/visibility; replace stock cop bodies with original cutscene-only models where DS memory allows.
+- [x] Restore the missing backdrop/floor for the late PROLOG1 taxi shot (`airport_int2` and `airport_front` now compile via STREAM fallback and render when the camera is inside their bounds) and align CJ, cast, props and vehicles to the exact `SetupCutsceneToStart` (`+1.0 m` Z) cutscene space with original `.dat` FOV and roll.
+- [ ] Apply vehicle wheel/door/body sub-tracks and `attach` prop-to-bone bindings for later cutscenes; replace stock cop bodies with original cutscene-only models where DS memory allows.
 - [ ] Translate the post-PROLOG3 INTRO scripted dialogue/actions and INTRO1a/b mission scenes faithfully, or execute them through an SCM VM; neither the original prologue script nor the full campaign is complete yet.
 
 # Interior and entry/exit integration

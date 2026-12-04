@@ -8,8 +8,8 @@ measurable vertical slice where the player can explore a streamed section of Los
 Santos on foot and by vehicle.
 
 The port uses user-supplied original game assets. The gta-reversed submodule is
-a behavioral and format reference only; DS code belongs in src and must not
-attempt to compile RenderWare or the PC game as-is.
+a behavioral and format reference only; DS-specific code belongs in
+`platform/nds/` and must not attempt to compile RenderWare or the PC game as-is.
 
 | Delivery level | Outcome |
 | --- | --- |
@@ -77,7 +77,7 @@ expanding simulation breadth further.
 ### Cross-cutting rules
 
 1. New systems expose init, reset, update(dt60), and where needed render.
-   main.cpp only orchestrates application states.
+   `platform/nds/main.cpp` only orchestrates application states.
 2. Rendering performs neither filesystem I/O nor heap allocation. Streaming
    publishes fully loaded resources between frames.
 3. Entities retain ids and handles, never raw pointers to evictable asset blobs.

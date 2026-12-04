@@ -1,9 +1,9 @@
 #pragma once
 
-#include <nds/ndstypes.h>
+#include "engine/types.h"
 #include <stdint.h>
 
-#include "game/vehiclemodel.h"
+#include "game/vehicle_types.h"
 
 // CVehicle and its subclasses (+ the CPhysical parts they use), reduced to
 // what a handful of vehicles around the player needs. Physics runs in SA units
@@ -44,7 +44,7 @@ enum Class : uint8_t { CLS_AUTOMOBILE, CLS_BIKE, CLS_BOAT, CLS_HELI, CLS_PLANE, 
 // Public view, refreshed after every step (the physics state is fixed point).
 struct Vehicle {
 	uint8_t status;
-	uint8_t type;               // ds::VehType
+	uint8_t type;               // vehdata::Type
 	uint8_t cls;                // Class
 	int8_t model;               // vehmdl handle
 	int16_t vehIndex;           // vehdata record
@@ -84,7 +84,7 @@ int spawn(int vehIndex, float x, float y, float z, float heading, int colour = -
           const char* cutsceneModel = nullptr);
 int spawnInFront(int vehIndex);   // debug / cheat spawn at a clear spot in front of CJ
 bool prepareCutscene(int id);
-void positionCutscene(int id, float x, float y, float z, float heading);
+void positionCutscene(int id, float x, float y, float z, const float right[3], const float fwd[3], const float up[3]);
 void remove(int id);
 void removeAll();
 Vehicle* get(int id);

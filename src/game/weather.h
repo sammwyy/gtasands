@@ -1,6 +1,6 @@
 #pragma once
 
-#include <nds/ndstypes.h>
+#include "engine/types.h"
 
 // CWeather port (Weather.cpp, Data/Weather.def.h). The weather moves one step
 // through its region's 64-entry list every game hour; the old->new blend is

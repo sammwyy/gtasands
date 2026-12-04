@@ -1,6 +1,6 @@
 #pragma once
 
-#include <nds/ndstypes.h>
+#include "engine/types.h"
 
 // CJ: the player model assembled from player.dspk clothing parts, animated by
 // ped.ifp plus the fat/muscular motion groups (clips streamed by animstore).
@@ -81,6 +81,8 @@ Motion motion();
 // anim group of the vehicle ("bikes", "bmx", "quad"...), null / "null" = none.
 void setVehicleBlock(const char* ifp);
 void setCutsceneBlock(int block);
+void startCutsceneClip(const char* name);
+void setCutsceneTime(int32_t t60);
 
 // Heaviest clip currently playing (debug / HUD).
 const char* animName();
@@ -88,6 +90,8 @@ const char* animName();
 // Draws CJ at SA coords (x east, y north, z up) facing `heading` radians
 // (0 = north, clockwise). Assumes the view matrix is already set.
 void draw(float x, float y, float z, float heading);
+// Draws CJ at cutscene offset delta (dx, dy, dz) in SA axes without feet lift.
+void drawCutscene(float dx, float dy, float dz);
 // Same, with a full entity matrix (GX 4x3 rows: SA model x / y / z axes and
 // the ped origin, in player-local GL space): CJ sitting in a vehicle. The
 // ped origin is the SA one (pelvis, lift() above the feet).

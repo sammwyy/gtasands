@@ -15,6 +15,8 @@
 //    face it crosses from the front.
 namespace col {
 
+struct Near;
+
 // CTempColModels::ms_colModelPed1: three 0.35 m spheres at -0.2 / 0.2 / 0.6
 // around the ped origin, which sits 1 m above the feet.
 constexpr float PED_RADIUS = 0.35f;
@@ -79,6 +81,8 @@ void unfocus();
 // outlined wireframe on top of the scene (+ the ped spheres and ground hit).
 // Call with the view matrix loaded; origin = SA point at the GL origin.
 void drawDebug(float originX, float originY, float originZ, float px, float py, float pz);
+const Near* debugNear(int& count);
+void debugFaceCount(uint16_t count);
 
 const Stats& stats();
 

@@ -7,6 +7,16 @@
 // out 2.5..20 s after the wheel stops skidding depending on the length.
 namespace skid {
 
+constexpr int MAX_MARKS = 24, PARTS = 16;
+enum State : uint8_t { INACTIVE, JUST_UPDATED, DISAPPEARING };
+struct Mark {
+	float pos[PARTS][3];
+	float dir[PARTS][2];
+	uint32_t id, lastMs, fadeMs, goneMs;
+	uint8_t type, numParts, state;
+	bool active;
+};
+
 enum Type : uint8_t { DEFAULT, SANDY, MUDDY, BLOODY };
 
 void clear();
@@ -18,5 +28,8 @@ void update();                                   // once per frame
 void draw(float originX, float originY, float originZ);
 int active();
 int drawnPolys();
+const Mark* marks();
+void reportDrawnPolys(int count);
+bool enabled();                 // backend setting (DS debug options)
 
 }

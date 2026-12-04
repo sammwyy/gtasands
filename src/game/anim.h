@@ -1,9 +1,10 @@
 #pragma once
 
-#include <nds/ndstypes.h>
+#include "engine/types.h"
 #include <stdint.h>
 
-#include "assets/model.h"
+#include "game/anim_clip.h"
+#include "game/skeleton.h"
 
 // DANM (from tools/portable/ifp.c, an IFP ANP3 convert) playback. Pose is
 // evaluated per hAnim node into 4x3 fixed-point matrices (20.12): rows
@@ -20,8 +21,8 @@ constexpr int MAX_NODES = 64; // hAnim node count cap for a skinned clump
 // storage (static or member, no heap). Sequences are resolved per node once
 // in play(), so sampling never walks the clip.
 struct Player {
-	const ds::AnimEntry* clip;
-	const ds::AnimSeq* nodeSeq[MAX_NODES];   // per hAnim node, nullptr = bind pose
+	Clip clip;
+	Sequence nodeSeq[MAX_NODES];             // per hAnim node, null = bind pose
 	uint8_t cursor[MAX_NODES];               // per node key cursor
 	uint16_t duration;        // anim length in 1/60 s
 	uint8_t loop;
@@ -32,10 +33,10 @@ struct Player {
 
 // Precomputes per-model data the sampler needs (bind-pose quaternions for
 // nodes a clip does not animate). Call once after mdl::load.
-bool prepare(mdl::Model* m);
+bool prepare(Skeleton* m);
 
 // Binds a clip record (AnimEntry + seqs) to the model's nodes by HAnim id.
-bool play(Player& p, const mdl::Model* m, const ds::AnimEntry* clip);
+bool play(Player& p, const Skeleton* m, Clip clip);
 
 // Advances the play head by dt60 ticks (1/60 s units); wraps when looping.
 // Returns true when the play head wrapped (or a non-looping anim clamped).
@@ -43,11 +44,13 @@ bool advance(Player& p, int32_t dt60);
 
 // Root-bone translation (boneId 0) at an absolute time, in 20.12 model space
 // (x right, y forward, z up). False when that node has no translation keys.
-bool rootTranslation(const Player& p, const mdl::Model* m, int32_t time, s32 out[3]);
+bool rootTranslation(const Player& p, const Skeleton* m, int32_t time, s32 out[3]);
 
 // Translation of the root bone's last key (the pose the cycle leaves on).
-bool rootEndTranslation(const Player& p, const mdl::Model* m, s32 out[3]);
-bool clipRootPose(const ds::AnimEntry* clip, int32_t time, s32 pos[3], s32 quat[4]);
+bool rootEndTranslation(const Player& p, const Skeleton* m, s32 out[3]);
+bool clipRootPose(Clip clip, int32_t time, s32 pos[3], s32 quat[4]);
+bool clipRootStart(Clip clip, s32 pos[3]);
+void quatToMat(const s32 q[4], s32 m[9]);
 
 // One node's local pose: quaternion (4.12, xyzw, not necessarily unit: the
 // blend normalizes once) and translation (20.12).
@@ -64,18 +67,18 @@ float phase(const Player& p); // 0..1
 // Nodes the clip does not animate stay on the bind pose. An extractRoot clip
 // keeps only the root bone's vertical bob (XY replaced by the bind position).
 // Advances the per-node key cursors.
-void sampleLocal(const mdl::Model* m, Player& p, Local* out);
+void sampleLocal(const Skeleton* m, Player& p, Local* out);
 
 // Blends `n` local poses by 4.12 weights (normalized weighted sum, shortest
 // path vs the first pose) and composes the hierarchy into world matrices
 // (numBones entries of 12 fx32). n == 0 writes the bind pose.
-void blendWorld(const mdl::Model* m, const Local* const* locals, const s32* w4096, int n, s32* world);
+void blendWorld(const Skeleton* m, const Local* const* locals, const s32* w4096, int n, s32* world);
 
 // Evaluates the static bind pose (bindLocal chains only).
-void evalBind(const mdl::Model* m, s32* world);
+void evalBind(const Skeleton* m, s32* world);
 
 // skin[node] = invBone[node] * world[node] (numBones entries of 12 fx32).
 // Only used on the CPU for one-off measurements; drawing skins on the GX.
-void skinForPart(const mdl::Model* m, const s32* world, s32* skin);
+void skinForPart(const Skeleton* m, const s32* world, s32* skin);
 
 }

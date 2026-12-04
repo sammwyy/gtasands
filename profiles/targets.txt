@@ -1,0 +1,4 @@
+nds
+dsi
+linux
+windows

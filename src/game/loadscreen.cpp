@@ -142,7 +142,7 @@ static bool jobWeather() { weather::init(); return true; }
 static bool jobWorld() { return world::initStep(); }   // open world.dwld + LoadScene around the player
 static bool jobCol() {                                 // collision index + records around the player
 	if (!col::initStep()) return false;
-	player::placeOnGround();
+	if (!cutscene::originalReady()) player::placeOnGround();
 	return true;
 }
 static bool jobMissions() { missions::init(); return true; }

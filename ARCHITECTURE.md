@@ -7,16 +7,17 @@ Build/run/test commands and working rules live in `AGENTS.md`; this file is the
 ## 1. Big picture
 
 ```
-PC install --node tools/assets.mjs sync--> game/ --node tools/assets.mjs build--> nitrofs/ --ndstool--> build/fat-gtasads.{nds,dsi}
+PC install --C asset_build sync--> game/ --C asset_build convert--> nitrofs/ --ndstool--> build/fat-gtasads.{nds,dsi}
                                                                          |                 build/gtasads.{nds,dsi} + build/gtasads/ (SD)
-ARM9 runtime (src/):  boot -> intro movies -> title -> frontend menu -> loading jobs -> INGAME loop
+ARM9 runtime (src/ + platform/nds/): boot -> intro movies -> title -> frontend menu -> loading jobs -> INGAME loop
+PC install --engine/original_world.c--> platform/pc/ OpenGL world explorer (no offline asset conversion)
 ```
 
 - Top screen = main engine, 3D (`render/`). Bottom screen = sub engine, 2D: either the
   software-rendered GTA HUD (`game/hud/`) or the text debug console (`hud/debugui`), SELECT toggles.
 - `make build` produces four ROMs: `fat-` embeds NitroFS, unprefixed ROMs use
   `build/gtasads/` on SD. `.nds` is DS, `.dsi` boots DSi mode (16 MB RAM,
-  134 MHz ARM9). `tools/run.mjs` creates isolated melonDS profiles per variant,
+  134 MHz ARM9). `build/asset_run` creates isolated melonDS profiles per variant,
   with separate SD roots containing only `gtasads/` (not the asset cache);
   DSi emulation reads DSi BIOS, firmware and NAND dumps from
   `build/emulator/firmware/` or the local melonDS configuration. melonDS needs
@@ -38,31 +39,131 @@ ARM9 runtime (src/):  boot -> intro movies -> title -> frontend menu -> loading 
   BlocksDS `fatInitLookupCache`; passing the wrapper descriptor directly
   fails. An unavailable cache falls back to normal reads.
 
-## 2. Source layout (`src/`, every subdir auto-discovered, objects preserve source paths)
+### Target harness
+
+- `build.sh` / `build.cmd` compile `tools/portable/harness.c` as a native C
+  launcher (`build/harness`), which reads the strict flat `profiles/*.conf`.
+  `./build.sh list` lists targets; `./build.sh nds` is shorthand for build.
+  `./build.sh build nds|dsi --source game` writes
+  `build/{nds,dsi}/gtasads.{nds,dsi}` and the respective
+  `build/{nds,dsi}/gtasads/` SD asset trees. `assets TARGET` runs only asset
+  preparation. The profile's `artifact` names the output; `package` describes
+  web distribution, not a CLI ZIP action. Existing `make` targets still write
+  the legacy paths under `build/` and `nitrofs/`.
+- `linux` and `windows` profiles validate original game files without
+  converting or copying them. `build linux|windows` compiles the experimental
+  PC world explorer to `build/linux/gtasa` or `build/windows/gtasa.exe`.
+  It loads original gta.dat/IDE/IPL/IMG/DFF/TXD files at runtime, with SDL2 +
+  OpenGL on Linux and Win32 + OpenGL on Windows. The executable currently
+  supports world exploration and the shared in-game clock, but not the DS
+  player, physics, HUD, missions, audio or save system. It must not be called
+  a gameplay-equivalent GTA port. Additional console profiles can be listed
+  before a backend exists, but unsupported platforms refuse CLI builds and
+  are withheld from the browser selector.
+- `build/harness export-web` generates `web/profiles.json` from the same
+  profiles for the browser target selector. The installer retains its DS/DSi
+  conversion + SD ZIP path and adds original-only Linux/Windows ZIP64 exports
+  (paths normalised to lowercase). ZIP export is a web workflow; these PC
+  archives have no executable. Those require a streaming file-save browser;
+  the original files stay local.
+  CLI conversion, profile dispatch, TOML manifest export, emulation setup and
+  release ROM verification now run in C; browser I/O/ZIP intentionally uses JS.
+  Legacy Node tools remain for optional diagnostics and browser parity tests,
+  not production builds.
+
+## 2. Source layout (`src/`, `engine/`, `platform/nds/`, `platform/pc/`)
+
+`Makefile.blocksds` auto-discovers C++ sources under `src/` and
+`platform/nds/`. Hardware-specific entry point, filesystem, GX render,
+DS-native asset readers, sub-screen HUD, audio I/O and memory allocator
+live in `platform/nds/`. The remaining `src/game/` code is not all generic
+yet: world streaming, entity draw and other systems still combine game
+rules with GX or converted DS formats and need extraction before reuse on
+PC. `engine/types.h` isolates common integer types; `src/platform/input.h`
+defines logical buttons shared by game code and backends. `src/game/pad.cpp`
+and `src/game/pedmove_core.cpp` are compiled on PC and NDS: both targets use
+the same input mapping and stick-to-heading/turn/blend calculations. The PC
+backend still lacks the full shared player/world update loop. `game/trig.h` and
+`game/fx.h` delegate inline operations to `platform/{nds,pc}/backend/math.h`,
+keeping hardware-accelerated math calls outside `src/`. `engine/clock.h` is
+linked into the DS game and PC explorer. `engine/original_world.c` uses the
+shared portable C parsers to read original PC game files without an
+asset-conversion step.
+The fixed-point animation sampler and LRU cache in `src/game/anim.*` and
+`animstore.*` now use neutral skeletons and opaque clips. DANM directory
+decoding lives in `platform/nds/assets/anim_source.cpp`, and inlined DS
+track accessors retain zero-copy playback. PC links the same evaluator/cache
+with a reader for original ANP3/ANPK IFP files and `anim/anim.img` entries;
+it builds track descriptors in memory, not converted assets on disk. The
+explorer still has no animated character or shared player/world frame loop.
+`src/platform/files.h` resolves logical `game:/` reads per backend; shared
+GXT loading and `info.zon` zone queries now run on both targets. The PC
+explorer uses those same data readers for its current-zone window title,
+while NDS retains the registered NitroFS/SD device.
+`src/game/peddata.*` and `vehicledata.*` now declare logical population,
+road-graph and handling records and keep their selection/query rules shared.
+The DPED/DVEH file readers and table caching live in
+`platform/nds/game/{peddata,vehicledata}_source.cpp`; their fixed-size
+records are checked against DS wire layouts. Water level/intersection math
+remains in `src/game/waterlevel.cpp` while GX water drawing is in
+`platform/nds/render/water.cpp`. `src/game/pedanim.cpp` uses the neutral
+animation skeleton and is linked by both targets, though PC has not yet
+connected its character model/renderer or its population/vehicle simulation.
+`src/game/skidmarks.cpp` keeps registration, trail geometry and fading state;
+`platform/nds/render/skidmarks.cpp` owns GX drawing and the debug option.
+The shared state reads elapsed milliseconds through `src/platform/uptime.h`.
+PC supplies a monotonic millisecond/frame-clock adapter; NDS uses vblank ticks.
+PC window loops submit logical button state to `platform/pc/platform/input.cpp`;
+the existing explorer uses this same `input::State` as shared `pad.cpp`.
+`src/game/entryexits.cpp` now owns the transition state machine and marker/fade
+decisions, with DENX loading in `platform/nds/game/entry_source.cpp`, GX marker
+and sub-screen fade in `platform/nds/render/entryexits.cpp`. PC still needs
+an original entry/exit data reader and shared world/collision/player backends.
+Collision BVH traversal, near-instance streaming, ground/cast/sphere queries
+and statistics now live in `src/game/collision.cpp`, using compact logical
+records (`collision_types.h`), compile-time math/perf backends, and a
+`collision_source` reader. DWLD offsets and wire layout checks live in
+`platform/nds/game/collision_source.cpp`; all GX registers for collision
+debug drawing are in `platform/nds/render/collision_debug.cpp`. The PC
+original-COL reader and PC `world::SectorView` producer are still missing.
+DWLD raw offsets are now exposed only by `platform/nds/game/world_file.h`,
+not the shared world contract; world loading/rendering still need separation.
 
 | Path | What |
 |---|---|
-| `main.cpp` | AppState machine (TITLE/MENU/LOADING/INGAME), per-frame order (see 3.) |
-| `platform/video.*` | screen/VRAM setup, projection constants (`FOV_Y`, `NEAR_PLANE`, `FAR_PLANE`, `TAN_HALF_FOV_*`), per-frame render environment (fog, clear colour, manual translucent sort) applied in vblank, `depth15()` z-buffer helpers, DEBUG `requestCapture()` screenshots |
-| `platform/input.*` | key/touch polling, edges (`consumeEdges`) |
-| `platform/fs.*` | Native `device_io_t` registered as `game:`; forwards reads to NitroFS or SD/DLDI, debug `fsok` marker |
-| `platform/timing.*` | timers 0+1, `vblanks()`, `ticks()`, `usSince()`, per-section CPU (`SEC_3D/SIM/HUD`) |
-| `mem/` | memory manager (budget.h regions, TLSF, scratch stack, perm arena, `Pool<T>`) |
-| `assets/ds_formats.h` | every binary layout (mirrors the portable C writers, static_asserts) |
-| `assets/pack.*` | DSPK reader (sorted FNV-1a TOC) |
-| `assets/texture.*` | DTEX -> VRAM, `tex::Group` (FRONTEND / GAME / WORLD) for bulk unloads |
-| `assets/txdfile.*` | loose DTXD read per entry into scratch (never whole) |
-| `assets/model.*` | DMDL parsed view (`mdl::Model`, geometries, skin) |
-| `render/renderer.*` | top-screen frame: chase camera, sky, CJ, streamed map (`world::draw`), placeholder ground/boxes (only without world.dwld or REND toggle), weather FX |
-| `render/sky.*` | sky polys, sun/moon/stars/clouds/rainbow/flares, fog setup, rain/sand streaks |
-| `render/gxlist.*` | packed GX display list builder + DMA `callList` |
-| `render/sprite2d.*` | 2D quads on the 3D engine (frontend, loading screen), virtual 640x480 |
-| `render/overlay.*` | debug geometry on top of everything with a 1-px dark outline (skeleton, collision), section 6c |
+| `platform/nds/main.cpp` | DS AppState machine (TITLE/MENU/LOADING/INGAME), per-frame order (see 3.) |
+| `platform/nds/platform/video.*` | screen/VRAM setup, projection constants (`FOV_Y`, `NEAR_PLANE`, `FAR_PLANE`, `TAN_HALF_FOV_*`), per-frame render environment (fog, clear colour, manual translucent sort) applied in vblank, `depth15()` z-buffer helpers, DEBUG `requestCapture()` screenshots |
+| `src/platform/input.h`, `platform/nds/platform/input.cpp` | shared logical buttons and DS key/touch polling/edges (`consumeEdges`) |
+| `platform/pc/platform/input.cpp` | PC logical button/edge adapter fed by the window loop |
+| `src/platform/save.h`, `platform/nds/platform/save.cpp` | neutral mission progress contract; DS-only SD path and versioned binary codec |
+| `src/platform/scripts.h`, `platform/nds/platform/scripts.cpp` | prologue availability query; SCM binary validation outside shared missions |
+| `src/platform/files.h`, `platform/{nds,pc}/platform/files.cpp` | logical game resource open; DS device or PC original directory |
+| `platform/nds/platform/fs.*` | Native `device_io_t` registered as `game:`; forwards reads to NitroFS or SD/DLDI, debug `fsok` marker |
+| `platform/nds/platform/timing.*` | timers 0+1, `vblanks()`, `ticks()`, `usSince()`, per-section CPU (`SEC_3D/SIM/HUD`) |
+| `src/mem/`, `platform/nds/mem/` | shared allocator interface/TLSF and DS memory regions/allocator |
+| `platform/nds/assets/ds_formats.h` | every DS binary layout (mirrors the portable C writers, static_asserts) |
+| `platform/nds/assets/pack.*` | DSPK reader (sorted FNV-1a TOC) |
+| `platform/nds/assets/texture.*` | DTEX -> VRAM, `tex::Group` (FRONTEND / GAME / WORLD) for bulk unloads |
+| `platform/nds/assets/txdfile.*` | loose DTXD read per entry into scratch (never whole) |
+| `platform/nds/assets/model.*` | DMDL parsed view (`mdl::Model`, geometries, skin) |
+| `platform/nds/assets/anim_source.cpp` | DANM directory and clip reader for shared animation cache |
+| `platform/nds/game/peddata_source.cpp`, `platform/nds/game/vehicledata_source.cpp` | DS DPED/DVEH binary readers, streaming tables and cache |
+| `platform/nds/game/entry_source.cpp`, `platform/nds/render/entryexits.cpp` | DENX deserialization and GX entry marker/fade |
+| `platform/nds/game/collision_source.cpp`, `platform/nds/render/collision_debug.cpp` | DWLD COL wire reader and GX debug visualization; simulation is shared |
+| `platform/nds/game/intro.*` | DS-only DVID playback with DMA audio, GX textures and vblank waits |
+| `platform/nds/render/water.cpp` | water GX draw; level queries remain in shared game code |
+| `platform/nds/render/skidmarks.cpp` | GX trail drawing; registration/fading remain in shared game code |
+| `platform/nds/render/renderer.*` | top-screen frame: chase camera, sky, CJ, streamed map (`world::draw`), placeholder ground/boxes (only without world.dwld or REND toggle), weather FX |
+| `platform/nds/render/sky.*` | sky polys, sun/moon/stars/clouds/rainbow/flares, fog setup, rain/sand streaks |
+| `platform/nds/render/gxlist.*` | packed GX display list builder + DMA `callList` |
+| `platform/nds/render/sprite2d.*` | 2D quads on the 3D engine (frontend, loading screen), virtual 640x480 |
+| `platform/nds/render/overlay.*` | debug geometry on top of everything with a 1-px dark outline (skeleton, collision), section 6c |
 | `game/player.*` | player state snapshot + CClock + controls glue, chase camera, weapons, jump/fight |
 | `game/pedmove.*` | locomotion (PlayerControlZelda, SetRealMoveAnim-style blends), reusable for AI |
+| `game/pedmove_core.*` | hardware-independent heading, movement blend and turn shared by PC/NDS |
 | `game/pad.*` | CPad-lite (PC keyboard mode mapping) |
 | `game/cj.*` | CJ assembly (CClothesBuilder), GX skinning, anim slots, ped light tint |
-| `game/anim.*`, `game/animstore.*` | DANM sampling/blending; clip streaming + LRU |
+| `game/anim.*`, `game/animstore.*` | skeleton sampling/blending; target-provided clip streaming and shared LRU |
 | `game/timecycle.*` | CTimeCycle/CColourSet port (timecyc.dat) |
 | `game/weather.*` | CWeather port |
 | `game/streaming.*` | open packs (`g_models` gta3, `g_player`, `g_anim`) |
@@ -70,8 +171,8 @@ ARM9 runtime (src/):  boot -> intro movies -> title -> frontend menu -> loading 
 | `game/entryexits.*` | IPL entry/exit table (DENX v3), marker, session-only unlock bit and area transitions with fade/preload |
 | `game/missions.*` | Limited translation of stock SCM mission IDs 2 (`INTRO`) and 11 (`INTRO1`), objective radar blip, authored house gate, versioned SD progress |
 | `game/cutscene.*` | In-game cinematic timeline: bounded camera shots, fades, captions, skipping and simulation/audio pause; callable from missions |
-| `game/vehicledata.*`, `game/vehiclemodel.*`, `game/vehicle.*`, `game/vehphys.cpp`, `game/vehicleint.h`, `game/fx.*` | vehicles (section 6d): DVEH tables, model streaming + per-atomic lit GX lists (animated parts), fixed-point physics for every type, damage / fire / explosion / debris / lights / draw |
-| `game/peddata.*`, `game/pedmodel.*`, `game/pedanim.*`, `game/peds.*` | random peds (section 6e): DPED tables + ped path graph, skinned ped model streaming (bone segments), per-ped anim slots, CPopulation / CPopCycle / ped tasks / interactions |
+| `game/vehicledata.*`, `game/vehiclemodel.*`, `game/vehicle.*`, `game/vehphys.cpp`, `game/vehicleint.h`, `game/fx.*` | vehicles (section 6d): logical handling/selection, still-DS-specific model streaming + lit GX lists, shared-intent fixed-point physics, damage / fire / explosion / debris / lights |
+| `game/peddata.*`, `game/pedmodel.*`, `game/pedanim.*`, `game/peds.*` | random peds (section 6e): logical zone/path lookup and anim slots, still-DS-specific model streaming, CPopulation / CPopCycle / ped tasks / interactions |
 | `game/waterlevel.*`, `game/skidmarks.*` | CWaterLevel (water.dat polygons, level query, flat surfaces), CSkidmarks |
 | `game/collision.*` | map collision: per-model COL records streamed from world.dwld, near list, segment cast / ground probe / sphere push, debug overlay (section 6c) |
 | `game/loadscreen.*` | CLoadingScreen + resumable init jobs |
@@ -80,16 +181,17 @@ ARM9 runtime (src/):  boot -> intro movies -> title -> frontend menu -> loading 
 | `audio/` | audio engine (section 8b): hardware channels, bank/sound cache, sound manager, stream channel, ped / weapon / weather / vehicle entities, ambience tracks, SD radio, audio zones |
 | `game/menu/` | CMenuManager port (PC screens table minus Quit in title/pause) |
 | `game/text/` | CText (GXT), CFont |
-| `game/hud/` | CHud/CRadar ports on a CPU framebuffer (`subfb`), `hudtex`, `hudfont` |
+| `platform/nds/game/hud/` | CHud/CRadar ports on a CPU framebuffer (`subfb`), `hudtex`, `hudfont` |
 | `game/debugopts.*` | `dbg::opts` runtime switches edited from the debug UI |
-| `hud/hud.*` | bottom-screen owner: GAME (chud) vs DEBUG (console), log ring, DEBUG hudok marker |
-| `hud/debugui.*` | touch tabs LOG / PERF / MEM / GAME / REND / SKY / CHTS |
+| `platform/nds/hud/hud.*` | bottom-screen owner: GAME (chud) vs DEBUG (console), log ring, DEBUG hudok marker |
+| `platform/nds/hud/debugui.*` | touch tabs LOG / PERF / MEM / GAME / REND / SKY / CHTS |
+| `platform/pc/` | original-format world reader, Linux SDL2/GL and Windows Win32/GL frontends, interactive free-roam camera (not gameplay parity) |
 
-Other dirs: `tools/` (Node/C-WASM pipeline, `hosthud/` host HUD harness, `dldi/`, `dsshot.mjs` DEBUG screenshot -> PNG), `game/` (gitignored PC
+Other dirs: `tools/` (C/WASM asset pipeline, C target launcher, `hosthud/` host HUD harness, `dldi/`, `dsshot.mjs` optional DEBUG screenshot -> PNG), `profiles/` (build/asset modes), `platform/` (native backends), `game/` (gitignored PC
 files), `nitrofs/` (gitignored output), `build/` (ROMs, SD directory, `tmp/` per-variant objects,
 isolated emulator profiles, `assets_cache/`, reports, previews).
 
-## 3. Frame loop (`main.cpp`)
+## 3. DS frame loop (`platform/nds/main.cpp`)
 
 ```
 timing::frameStart; input::poll
@@ -257,7 +359,9 @@ Simulation is fixed-step 60 Hz (one `updateMove` per elapsed vblank, max 4).
   and all later missions remain unported; the route is **not** full mission parity.
   `QUICKTEST=1` keeps the existing Grove spawn for performance test compatibility.
 - `sd:/gtasads_missions.dat` (or `fat:`) stores a 16-byte version-2 checksummed
-  snapshot (0..2 completed scripts, cash). Invalid and old prototype saves reset
+  snapshot (0..2 completed scripts, cash). The wire layout, checksum and
+  SD/FAT access belong to `platform/nds/platform/save.cpp`; gameplay sees
+  only `save::Progress` and `save::ReadStatus`. Invalid and old prototype saves reset
   progression. Active missions restart from their trigger after reboot; no position,
   interior stack, inventory, SCM globals or script-created entrances are saved.
   `CHTS > WORLD` still overrides access for the current session only.
@@ -289,24 +393,30 @@ Simulation is fixed-step 60 Hz (one `updateMove` per elapsed vblank, max 4).
   scene ends the whole prologue, releases its cast/vehicles and restores the
   saved CJ spawn, HUD, audio and population. Without the optional original
   resources, the new game falls back to PROLOG3 or starts gameplay.
-- The eye/target camera tracks (up to 64 keys each) and timed captions come
-  from the original `.dat` and `.cut`; GXT captions use the original `INTRO1`
-  mission table in `american.gxt`. Camera positions interpolate with the
-  original cubic spline handles, falling back to linear interpolation at
-  invalid/discontinuous handles; FOV and roll are still missing. `PROLOG1`
-  loads the cutscene-specific `csstew`, `csbogman` and two `cssuitcase` instances from
-  `models/cutscene.dspk`; `PROLOG3` plays Tenpenny, Hernandez and Pulaski using
-  stock ped meshes, plus original `cs9mm`, `cshandcuff`, `csmoneystck` and
-  `csgizmo` prop meshes. Rigid props are converted to skinned HAnim nodes
-  offline, with their nameless ANPK bone tracks assigned in original node
-  order. Actors follow their original root/body ANPK tracks; an actor outside
-  the camera cone is not posed/submitted, leaving DS polygons for the scene
-  backdrop. The original `cstaxi92` and `cscopcarla92` DFF/TXD models render
-  through the vehicle model streamer and follow their
-  cutscene root position/heading; wheel/door/body sub-tracks are not applied.
+- The eye/target camera tracks (up to 128 keys each) plus horizontal FOV (converted
+  to 4:3 vertical FOV) and roll tracks and timed captions come from the original
+  `.dat` and `.cut`; GXT captions use the original `INTRO1` mission table in
+  `american.gxt`. Camera positions, FOV and roll interpolate with the original cubic
+  spline handles, falling back to linear interpolation at invalid/discontinuous
+  handles. Following `CCutsceneMgr::SetupCutsceneToStart` (`ms_cutsceneOffset.z += 1.f`),
+  all cutscene objects (`csplay`, cast, props and vehicles) share the `+1.0 m` Z offset
+  relative to the camera origin without per-ped `lift` bias, and `csplay` evaluates its
+  full root track without `IDLE_stance` crossfade drift while the GL/streaming anchor
+  follows the active shot target. `PROLOG1` loads the cutscene-specific `csstew`,
+  `csbogman` and two `cssuitcase` instances from `models/cutscene.dspk`; `PROLOG3` plays
+  Tenpenny, Hernandez and Pulaski using stock ped meshes, plus original `cs9mm`,
+  `cshandcuff`, `csmoneystck` and `csgizmo` prop meshes. Rigid props are converted to
+  skinned HAnim nodes offline, with their nameless ANPK bone tracks assigned in original
+  node order. Actors outside the active camera FOV cone are not posed/submitted, leaving
+  DS polygons for the scene backdrop. The original `cstaxi92` and `cscopcarla92` DFF/TXD
+  models render through the vehicle model streamer with full 3D root orientation and
+  neutral wheel height; wheel/door/body sub-tracks are not applied. Large interior/facade
+  shells (`airport_int2`, `airport_front`) fall back to STREAM during GX list compilation
+  when exceeding the 128 KB scratch cap and remain eligible to draw when the camera sits
+  inside their bounding sphere.
 - `tools/portable/ifp.c` converts CUTS.IMG ANPK into streamed DANM. For tracks
   whose root travels farther than the older +/-32 m format, DANM v3 stores
-  a per-sequence `transShift`; v2 remains readable. `tools/assets.mjs sync`
+  a per-sequence `transShift`; v2 remains readable. `make sync`
   extracts selected `.cut/.dat/.ifp` from `anim/cuts.img` and the selected
   DFF/TXD files from `models/cutscene.img`, keeping PC binaries out of git.
   The extracted CUTSCENE audio streams for PROLOG1 (track 706, ~22.37 s) and
@@ -314,12 +424,10 @@ Simulation is fixed-step 60 Hz (one `updateMove` per elapsed vblank, max 4).
   checks the OGG header and realigns offsets when the source CUTSCENE pack
   differs from `TrakLkup.dat`. Both voices start with their respective scene,
   and stop on skip/completion. Current assets occupy ~389 MB / 448 MB.
-- Remaining fidelity gaps: `PROLOG1`'s late airport taxi shot lacks the
-  original exterior backdrop in the area-14 map (actors can appear against
-  sky); prop-to-hand attachments, the cutscene-exclusive cop body meshes
-  and secondary vehicle/face animations are not drawn. Scripted
-  dialogue/actions following PROLOG3 and INTRO1a/b are not executed by an
-  SCM VM. No complete original campaign is implied.
+- Remaining fidelity gaps: prop-to-hand attachments (for later cutscenes that
+  use `attach`), cutscene-exclusive cop body meshes, and secondary vehicle/face
+  animations are not drawn. Scripted dialogue/actions following PROLOG3 and
+  INTRO1a/b are not executed by an SCM VM yet. No complete original campaign is implied.
 
 ## 6b. Streamed map (`game/world.*`)
 
@@ -911,19 +1019,18 @@ CPopulation / CPopCycle / the ped part of CStreaming / CPed + street tasks, redu
 
 ## 10. Asset pipeline (`tools/`)
 
-- `make assets` and `make build` use `tools/assets.mjs` on Node 22 to run the
-  same `web/` section planners and C/WASM converters as the browser.
-  `resources.toml` defines conversion rules; `tools/export_web_manifest.mjs`
-  exports a path-free, byte-compatible `web/resources.json` for both CLI and browser.
+- `make assets` and `make build` use `build/asset_build`, compiled from
+  `tools/portable/asset_build.c` and the same portable C converters as WASM.
+  `resources.toml` defines conversion rules; `build/asset_manifest` exports
+  a path-free, byte-compatible `web/resources.json` for both CLI and browser.
   The Makefiles and CLI regenerate it when the source changes.
   `make sync SOURCE=/path/to/GTA` stages originals under `game/`, or
   `make assets SOURCE=/path/to/GTA` builds directly from the original install.
-  `make package-sd SOURCE=... ROM=build/gtasads.nds ZIP=build/gtasads.zip`
-  converts and writes a streaming SD ZIP; `--package-only` packages an existing
-  output tree. `make sync` stages selected original cutscene IMG entries as
-  loose files while the direct build can extract them without staging.
+  CLI builds produce ROM and asset directories rather than ZIPs; the browser
+  exports the SD ZIP. `make sync` stages selected original cutscene IMG entries
+  as loose files while the direct build can extract them without staging.
   The independent `radio_streams` section is SD-only.
-  Node reads large IMG and audio files by range, accepts linked radio files,
+  C reads large IMG and audio files by range, accepts linked radio files,
   and converts every enabled non-radio section without a scripting-language converter.
   A local full game install produced 391 outputs (~389 MiB) and a validated
   392-entry ROM/SD ZIP, with the SD-only radio stations excluded. The generated
@@ -935,16 +1042,17 @@ CPopulation / CPopCycle / the ped part of CStreaming / CPed + street tasks, redu
   byte-for-byte for
   world, peds, vehicles, entrances, radar, loose assets, text and all IMG
   entries, including seven DFFs checked against frozen reference conversions.
-  MPEG and audio have the already-documented decoder differences. The Node
-  orchestration has a section-level stat-based cache and a size/budget report
-  (`node tools/assets.mjs report`); `--force` bypasses the cache and
-  `--prune` explicitly removes obsolete outputs tracked by the CLI.
-  It does not provide per-entry caching. The Node CLI supports
-  `list`, `info` and `preview` using the same IMG/TXD/DFF/COL C parsers and
+  MPEG and audio have decoder differences: native Vorbis output matches
+  size/structure but differs slightly from browser/WASM bytes for full tracks.
+  The C orchestration has a section-level stat-based cache and enforces
+  `global.budget_mb` from `resources.toml`; `--force` bypasses the cache.
+  It does not prune obsolete outputs or provide per-entry caching. The
+  optional legacy Node CLI still supports `list`, `info` and `preview` using
+  the same IMG/TXD/DFF/COL C parsers and
   native TXD decoder; PNG previews are written under `build/preview/`.
   The Node suite under `tools/tests/` checks frozen reference outputs and
   native/WASM/browser equivalence. No Makefile asset build, browser
-  conversion or Pages deployment invokes the retired tooling. `tools/run.mjs`
+  conversion or Pages deployment invokes the retired tooling. `build/asset_run`
   launches isolated emulator profiles from Makefiles.
   `tools/portable/` contains the C11 conversion core (`make -f tools/portable/Makefile native|wasm`);
   `build/libgtasads_assets.so` exposes the same functions to native callers.
@@ -953,8 +1061,8 @@ CPopulation / CPopCycle / the ped part of CStreaming / CPed + street tasks, redu
   writes the five generated `data/` assets using the same C conversions as WASM,
   without overwriting existing outputs. It accepts `--bounds X0 Y0 X1 Y1`,
   `--sector N`, and `--no-lods`; the caller supplies the destination directory.
-  With no sections it generates all five. The unified Node/WASM pipeline
-  handles the remaining sections and ZIP packaging; the data-only native
+  With no sections it generates all five. `build/asset_build` now handles
+  the remaining CLI sections; the browser still uses JS for ZIP export. The data-only native
   binary does not read `web/resources.json`. Its five outputs match
   the current locally built assets byte for byte on the real game directory.
   The native core covers DSPK, DTEX/TXD, IMG indexing, radar, ADPCM, map points, COL, IFP, DFF/DMDL conversion
@@ -1011,8 +1119,9 @@ CPopulation / CPopCycle / the ped part of CStreaming / CPed + street tasks, redu
   for byte. Tests retain frozen hashes for matching non-multimedia formats.
   The CLI and browser both stream DSPK through the portable C writer.
   DFF sphere radii also use the portable reader during DWLD generation.
-  `web/` hosts browser-side WASM integration, a streaming ZIP32 writer,
-  a path-free `resources.json` exported from `resources.toml` by Node, browser
+  `web/` hosts browser-side WASM integration, a streaming ZIP32/ZIP64 writer
+  (ZIP64 for original-only PC exports),
+  a path-free `resources.json` exported from `resources.toml` by native C, browser
   section/rule resolution checked against frozen rule selections, source-rate Web Audio
   PCM16 rounding/mixing checked against a real `ffmpeg` decode, and
   `web/streams.mjs` for C/WASM decryption, Vorbis decoding, FIR/ADPCM and DSND
@@ -1031,15 +1140,15 @@ CPopulation / CPopCycle / the ped part of CStreaming / CPed + street tasks, redu
   generated missing sections. `showSaveFilePicker` opens on the initial
   click, before asynchronous conversion, and ZIP output is streamed. A
   synthetic original-folder-only install produced a 30-entry ROM/SD ZIP in
-  Chromium, and real-source SFX, AA/CUTSCENE tracks, loose TXD and radar
-  were compared byte for byte against native conversion. A complete local
+  Chromium. Real-source SFX, loose TXD and radar were compared byte for byte
+  against native conversion; Vorbis track structures and sizes agree, but
+  native/WASM decoder rounding yields small byte differences. A complete local
   game folder also ran through the installer in Chromium: 16,172 gta3
   entries, SFX, streams, cutscene audio, models, world, movies and copied data
   yielded 392 ZIP entries and 408,640,138 bytes with a local SD ROM. That
   verification discarded ZIP writes after checking their sizes and central
   directory names; it did not persist game-derived files or upload them.
-  The unified `assets.mjs` build target exports these
-  functions. `tools/mirror_rom_release.mjs` verifies the
+  Browser modules export these functions. `build/asset_mirror` verifies the
   latest release's code-only ROM SHA-256 and stages same-origin copies in
   `web/roms/` so a browser can read them; direct GitHub asset URLs do not
   allow cross-origin reads. Neither ROM mirror nor ZIP may include original
@@ -1059,7 +1168,7 @@ CPopulation / CPopCycle / the ped part of CStreaming / CPed + street tasks, redu
   implement mip selection, median-cut palettes and DS texture formats;
   `dmdl.c`/`cluster.c`/`qem.c` implement s16 mesh packing/decimation.
   `web/` orchestrates those same native C functions through WASM, and
-  `tools/assets.mjs` uses the same modules for CLI asset builds.
+  CLI builds call the shared C implementations directly via `build/asset_build`.
 - Output formats (details in `ds_formats.h`): DSPK packs (`models/gta3.dspk`, `gta_int.dspk`,
   `player.dspk`, `anim/anim.dspk`) with original entry names; loose files keep lowercased paths;
   `data/**` and `text/*.gxt` verbatim (runtime must lowercase paths read from data files),

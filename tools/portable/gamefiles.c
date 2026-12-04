@@ -16,7 +16,7 @@ static int same_name(const char *a, const char *b) {
     return !*a && !*b;
 }
 
-static int resolve(gamefiles *files, const char *relative, char *result) {
+int gamefiles_resolve(const gamefiles *files, const char *relative, char *result) {
     if (!relative || !*relative || *relative == '/' || *relative == '\\' ||
         strlen(files->root) >= PATH_MAX) return 0;
     strcpy(result, files->root);
@@ -62,14 +62,14 @@ int gamefiles_init(gamefiles *files, const char *root) {
 }
 
 int gamefiles_init_archives(gamefiles *files) {
-    return resolve(files, "models/gta3.img", files->archives[0]) &&
-           resolve(files, "models/gta_int.img", files->archives[1]);
+    return gamefiles_resolve(files, "models/gta3.img", files->archives[0]) &&
+           gamefiles_resolve(files, "models/gta_int.img", files->archives[1]);
 }
 
 int gamefiles_read_file(void *context, const char *path, uint8_t **data,
                         size_t *length) {
     char name[PATH_MAX];
-    if (!resolve(context, path, name)) return 0;
+    if (!gamefiles_resolve(context, path, name)) return 0;
     FILE *input = fopen(name, "rb");
     if (!input) return 0;
     int ok = !fseek(input, 0, SEEK_END);

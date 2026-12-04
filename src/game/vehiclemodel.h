@@ -1,9 +1,9 @@
 #pragma once
 
-#include <nds/ndstypes.h>
+#include "engine/types.h"
 #include <stdint.h>
 
-#include "assets/ds_formats.h"
+#include "game/vehicle_types.h"
 
 // CVehicleModelInfo + the render side of a vehicle model (DMDL from
 // gta3.dspk, textures from the model TXD with models/generic/vehicle.txd as
@@ -25,17 +25,6 @@ constexpr int MAX_MODELS = 4;
 constexpr int MAX_PARTS = 40;
 constexpr int MAX_PATCH = 8;
 
-// eCarWheel order (CAR_WHEEL_FRONT_LEFT, REAR_LEFT, FRONT_RIGHT, REAR_RIGHT)
-enum Wheel : uint8_t { WHEEL_FL, WHEEL_RL, WHEEL_FR, WHEEL_RR, NUM_WHEELS };
-
-// tComponent-ish: everything that can move or take damage on its own
-enum Comp : uint8_t {
-	COMP_NONE, COMP_CHASSIS, COMP_WHEEL,
-	COMP_DOOR_LF, COMP_DOOR_RF, COMP_DOOR_LR, COMP_DOOR_RR,
-	COMP_BONNET, COMP_BOOT, COMP_BUMP_FRONT, COMP_BUMP_REAR, COMP_WINDSCREEN,
-	COMP_WING_LF, COMP_WING_RF, COMP_WING_LR, COMP_WING_RR,
-	COMP_COUNT
-};
 enum Variant : uint8_t { VAR_ANY, VAR_OK, VAR_DAM };
 enum Patch : uint8_t { PATCH_PRIMARY = 1, PATCH_SECONDARY, PATCH_LIGHT_FRONT, PATCH_LIGHT_REAR };
 
@@ -77,7 +66,7 @@ struct Model {
 	uint32_t retryAt;           // frame of the next attempt
 	int16_t vehIndex;           // vehdata index
 	char cutsceneName[24];
-	ds::VehInfo info;
+	vehdata::Info info;
 	Part parts[MAX_PARTS];
 	int numParts;
 	int wheelPart;              // part index of the wheel geometry, -1 = none

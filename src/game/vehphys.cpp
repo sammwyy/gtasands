@@ -14,6 +14,7 @@
 #include "game/skidmarks.h"
 #include "game/vehicledata.h"
 #include "game/vehicleint.h"
+#include "game/vehiclemodel.h"
 #include "game/waterlevel.h"
 #include "game/weather.h"
 #include "hud/hud.h"
@@ -165,38 +166,36 @@ static q driveAccel(Car& c, q gas, q vel) {
 }
 
 // ---- train tracks (CTrain::ReadAndInterpretTrackFile, loaded on the first train) ----
-static ds::TrackInfo* s_tracks;
-static ds::TrackNode* s_nodes;
+static vehdata::TrackInfo* s_tracks;
+static vehdata::TrackNode* s_nodes;
 static int s_numTracks;
 static bool s_tracksTried;
 
 static bool loadTracks() {
 	if (s_tracksTried) return s_tracks != nullptr;
 	s_tracksTried = true;
-	const ds::VehHeader* h = vehdata::header();
-	if (!h || !h->numTracks || !h->numTrackNodes) return false;
-	s_tracks = (ds::TrackInfo*)mem::alloc(sizeof(ds::TrackInfo) * h->numTracks, mem::TAG_WORLD);
-	s_nodes = (ds::TrackNode*)mem::alloc(sizeof(ds::TrackNode) * h->numTrackNodes, mem::TAG_WORLD);
-	const uint32_t tb = sizeof(ds::TrackInfo) * h->numTracks;
-	if (!s_tracks || !s_nodes || !vehdata::readAt(h->trackOffset, s_tracks, tb) ||
-	    !vehdata::readAt(h->trackOffset + tb, s_nodes, sizeof(ds::TrackNode) * h->numTrackNodes)) {
+	const int trackCount = vehdata::trackCount(), nodeCount = vehdata::trackNodeCount();
+	if (!trackCount || !nodeCount) return false;
+	s_tracks = (vehdata::TrackInfo*)mem::alloc(sizeof(vehdata::TrackInfo) * trackCount, mem::TAG_WORLD);
+	s_nodes = (vehdata::TrackNode*)mem::alloc(sizeof(vehdata::TrackNode) * nodeCount, mem::TAG_WORLD);
+	if (!s_tracks || !s_nodes || !vehdata::readTracks(s_tracks, s_nodes)) {
 		mem::free(s_tracks);
 		mem::free(s_nodes);
 		s_tracks = nullptr;
 		return false;
 	}
-	s_numTracks = h->numTracks;
-	hud::log("tracks: %d loops %lu nodes", s_numTracks, (unsigned long)h->numTrackNodes);
+	s_numTracks = trackCount;
+	hud::log("tracks: %d loops %d nodes", s_numTracks, nodeCount);
 	return true;
 }
 
 // point at distance d (m) along track t
 static void trackPoint(int t, float d, float out[3]) {
-	const ds::TrackInfo& ti = s_tracks[t];
+	const vehdata::TrackInfo& ti = s_tracks[t];
 	if (ti.length <= 0.0f || !ti.count) { out[0] = out[1] = out[2] = 0.0f; return; }
 	d = fmodf(d, ti.length);
 	if (d < 0.0f) d += ti.length;
-	const ds::TrackNode* n = s_nodes + ti.first;
+	const vehdata::TrackNode* n = s_nodes + ti.first;
 	int lo = 0, hi = ti.count - 1;
 	const uint32_t dq = (uint32_t)(d * 2.0f);
 	while (lo < hi) {   // last node with dist <= d
@@ -204,8 +203,8 @@ static void trackPoint(int t, float d, float out[3]) {
 		if (n[mid].dist <= dq) lo = mid;
 		else hi = mid - 1;
 	}
-	const ds::TrackNode& a = n[lo];
-	const ds::TrackNode& b = n[lo + 1 < ti.count ? lo + 1 : 0];
+	const vehdata::TrackNode& a = n[lo];
+	const vehdata::TrackNode& b = n[lo + 1 < ti.count ? lo + 1 : 0];
 	const float da = (float)a.dist * 0.5f;
 	const float db = lo + 1 < ti.count ? (float)b.dist * 0.5f : ti.length;
 	const float f = db > da ? (d - da) / (db - da) : 0.0f;
@@ -219,7 +218,7 @@ static bool nearestTrack(float x, float y, int& track, float& dist) {
 	float best = 1e12f;
 	for (int t = 0; t < s_numTracks; t++)
 		for (int i = 0; i < s_tracks[t].count; i++) {
-			const ds::TrackNode& n = s_nodes[s_tracks[t].first + i];
+			const vehdata::TrackNode& n = s_nodes[s_tracks[t].first + i];
 			const float dx = (float)n.x * 0.125f - x, dy = (float)n.y * 0.125f - y;
 			if (dx * dx + dy * dy < best) { best = dx * dx + dy * dy; track = t; dist = (float)n.dist * 0.5f; }
 		}
@@ -228,7 +227,7 @@ static bool nearestTrack(float x, float y, int& track, float& dist) {
 
 bool spawnPoint(int vehIndex, float x, float y, float& ox, float& oy, float& oz) {
 	const uint8_t t = vehdata::type(vehIndex);
-	if (t == ds::VEH_TRAIN) {
+	if (t == vehdata::VEH_TRAIN) {
 		int track;
 		float d, p[3];
 		if (!nearestTrack(x, y, track, d)) return false;
@@ -236,8 +235,9 @@ bool spawnPoint(int vehIndex, float x, float y, float& ox, float& oy, float& oz)
 		ox = p[0]; oy = p[1]; oz = p[2] + 1.0f;
 		return true;
 	}
-	ds::VehInfo h;
-	if (t == ds::VEH_BOAT || (t == ds::VEH_PLANE && vehdata::read(vehIndex, h) && h.extKind == ds::VEHEXT_BOAT)) {
+	vehdata::Info h;
+	if (t == vehdata::VEH_BOAT ||
+	    (t == vehdata::VEH_PLANE && vehdata::read(vehIndex, h) && h.extKind == vehdata::EXT_BOAT)) {
 		float wz;
 		if (water::levelAt(x, y, wz)) { ox = x; oy = y; oz = wz; return true; }
 		return water::nearest(x, y, ox, oy, oz);
@@ -268,7 +268,7 @@ static void trainPose(Car& c) {
 
 // ---- setup ------------------------------------------------------------------------
 static void convertHandling(Car& c) {
-	const ds::VehInfo& h = c.h;
+	const vehdata::Info& h = c.h;
 	Hand& k = c.k;
 	k = {};
 	k.traction = fx::fromFloat(h.tractionMult / 250.0f * 0.25f);
@@ -295,12 +295,12 @@ static void convertHandling(Car& c) {
 	k.drive = (char)h.driveType;
 	k.hflags = h.handlingFlags;
 	k.mflags = h.modelFlags;
-	if (h.extKind == ds::VEHEXT_BIKE) {
+	if (h.extKind == vehdata::EXT_BIKE) {
 		k.maxLean = fx::fromFloat(asinf(fminf(h.ext[4], 0.99f)));
 		k.desLean = fx::fromFloat(h.ext[6]);
 		k.speedSteer = fx::fromFloat(h.ext[7]);
 		k.slipSteer = fx::fromFloat(h.ext[8]);
-	} else if (h.extKind == ds::VEHEXT_BOAT) {
+	} else if (h.extKind == vehdata::EXT_BOAT) {
 		k.thrustY = fx::fromFloat(h.ext[0]);
 		k.thrustZ = fx::fromFloat(h.ext[1]);
 		k.thrustAppZ = fx::fromFloat(h.ext[2]);

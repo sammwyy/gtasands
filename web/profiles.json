@@ -1,0 +1,6 @@
+{
+  "nds": {"platform": "nds", "variant": "ds", "artifact": "gtasads.nds", "assets": "convert", "package": "sd"},
+  "dsi": {"platform": "nds", "variant": "dsi", "artifact": "gtasads.dsi", "assets": "convert", "package": "sd"},
+  "linux": {"platform": "pc", "variant": "linux", "artifact": "gtasa", "assets": "original", "package": "original"},
+  "windows": {"platform": "pc", "variant": "windows", "artifact": "gtasa.exe", "assets": "original", "package": "original"}
+}

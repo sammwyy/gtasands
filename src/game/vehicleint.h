@@ -2,8 +2,8 @@
 
 // Internals shared by game/vehicle.cpp (pool, damage, drawing) and
 // game/vehphys.cpp (the fixed-point physics). Not for other modules.
-#include "assets/ds_formats.h"
 #include "game/fx.h"
+#include "game/vehicle_types.h"
 #include "game/vehicle.h"
 
 namespace veh {
@@ -45,7 +45,7 @@ struct Hand {
 
 struct Car {
 	Vehicle v;                  // public view (floats), see publish()
-	ds::VehInfo h;              // the record as read (floats; damage, audio, names)
+	vehdata::Info h;            // logical handling and model properties
 	Hand k;
 	Gear gears[7];
 	// CPhysical, fixed point
@@ -90,6 +90,7 @@ struct Car {
 	bool trafficSeen;
 	// state
 	bool placed;
+	bool cutscene;
 	uint16_t placeWait;         // frames the ready model waited for its ground collision
 	uint32_t hasDam;            // components with a *_dam variant
 	uint32_t doorSound;         // door edges already played (bit per door: open)

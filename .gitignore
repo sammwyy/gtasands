@@ -43,7 +43,7 @@
 # original PC game files (copyrighted, copied locally from the Steam install)
 /game/
 
-# generated from game/ by tools/build_assets.sh
+# generated from game/ by the native asset builder
 /nitrofs/
 
 # FAT=1 SD staging + melonDS virtual SD image (make sdcard / DLDI folder sync)

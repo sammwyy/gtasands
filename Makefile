@@ -17,15 +17,19 @@ build build-ds build-dsi build-sd-ds build-sd-dsi build-quick single stage-sd sd
 	@if [ "$(ASSETS)" != "0" ]; then $(MAKE) -f Makefile.blocksds nitrofs/.stamp; fi
 	@docker run --rm --user "$$(id -u):$$(id -g)" -v "$(CURDIR):/work:Z" -w /work $(IMAGE) \
 		make -f Makefile.blocksds -j$(JOBS) ASSETS=0 DEBUG=$(DEBUG) QUICKTEST=$(QUICKTEST) CUTSKIPTEST=$(CUTSKIPTEST) \
-		MODE=$(MODE) STORAGE=$(STORAGE) $(if $(filter undefined,$(origin OPT)),,OPT='$(OPT)') $@
+		MODE=$(MODE) STORAGE=$(STORAGE) ROM_OUT=$(ROM_OUT) $(if $(filter undefined,$(origin OPT)),,OPT='$(OPT)') $@
 run: build-dsi
-	node tools/run.mjs dsi rom "$(EMU)"
+	@$(MAKE) -f tools/portable/Makefile build/asset_run
+	build/asset_run dsi rom "$(EMU)"
 run-ds: build-ds
-	node tools/run.mjs ds rom "$(EMU)"
+	@$(MAKE) -f tools/portable/Makefile build/asset_run
+	build/asset_run ds rom "$(EMU)"
 run-sd: build-sd-dsi stage-sd
-	node tools/run.mjs dsi sd "$(EMU)"
+	@$(MAKE) -f tools/portable/Makefile build/asset_run
+	build/asset_run dsi sd "$(EMU)"
 run-sd-ds: build-sd-ds stage-sd
-	node tools/run.mjs ds sd "$(EMU)"
+	@$(MAKE) -f tools/portable/Makefile build/asset_run
+	build/asset_run ds sd "$(EMU)"
 assets sync radio-sync radio-assets package-sd:
 	@$(MAKE) -f Makefile.blocksds $@
 else

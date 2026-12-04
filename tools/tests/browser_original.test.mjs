@@ -133,3 +133,36 @@ test('original folder creates a local ROM and assets ZIP in Chromium', {
         await new Promise(resolveClose => site.close(resolveClose));
     }
 });
+
+test('PC selector packages unmodified originals with ZIP64 in Chromium', {
+    timeout: 30000
+}, async t => {
+    if (spawnSync('chromium-browser', ['--version']).status !== 0)
+        return t.skip('Chromium unavailable');
+    const work = await mkdtemp(join(root, 'build/test-browser-pc-'));
+    const profile = await mkdtemp(join(tmpdir(), 'gtasads-browser-pc-'));
+    await copyFile(resolve(root, 'tools/tests/web_pc_smoke.html'),
+        join(work, 'index.html'));
+    const site = server();
+    await new Promise(resolveListen => site.listen(0, '127.0.0.1', resolveListen));
+    const url = `http://127.0.0.1:${site.address().port}/build/` +
+        `${work.split(sep).at(-1)}/index.html`;
+    const browser = spawn('chromium-browser', [
+        '--headless', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
+        '--remote-allow-origins=*', '--remote-debugging-port=0',
+        `--user-data-dir=${profile}`, url
+    ], {stdio: 'ignore'});
+    try {
+        const debuggerURL = await debuggerPage(profile, url, browser);
+        const result = await resultFromPage(debuggerURL);
+        assert.equal(result.report,
+            'Original assets ZIP created locally (no PC executable yet).');
+        assert.equal(result.entries, 6);
+    } finally {
+        browser.kill('SIGTERM');
+        await Promise.race([new Promise(resolveExit => browser.once('exit', resolveExit)),
+            delay(5000)]);
+        if (browser.exitCode === null) browser.kill('SIGKILL');
+        await new Promise(resolveClose => site.close(resolveClose));
+    }
+});

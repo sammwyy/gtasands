@@ -28,11 +28,12 @@ typedef struct {
     sequence *sequences;
 } animation;
 
-typedef struct {
+struct ifp_package {
     char block[64];
     size_t count;
     animation *animations;
-} package;
+};
+typedef struct ifp_package package;
 
 static uint16_t u16(const uint8_t *p) {
     return (uint16_t)(p[0] | (uint16_t)p[1] << 8);
@@ -279,6 +280,59 @@ static int parse_anpk(const uint8_t *data, size_t size, package *p) {
         pos = end;
     }
     return 1;
+}
+
+ifp_package *ifp_parse(const uint8_t *source, size_t size) {
+    if (!source || size < 8) return NULL;
+    package *parsed = calloc(1, sizeof *parsed);
+    if (!parsed) return NULL;
+    int ok = !memcmp(source, "ANP3", 4) ? parse_anp3(source, size, parsed) :
+             !memcmp(source, "ANPK", 4) ? parse_anpk(source, size, parsed) : 0;
+    if (!ok) {
+        release(parsed);
+        free(parsed);
+        return NULL;
+    }
+    return parsed;
+}
+
+void ifp_release(ifp_package *parsed) {
+    if (!parsed) return;
+    release(parsed);
+    free(parsed);
+}
+
+const char *ifp_block_name(const ifp_package *parsed) {
+    return parsed ? parsed->block : NULL;
+}
+
+size_t ifp_animation_count(const ifp_package *parsed) {
+    return parsed ? parsed->count : 0;
+}
+
+const char *ifp_animation_name(const ifp_package *parsed, size_t index) {
+    return parsed && index < parsed->count ? parsed->animations[index].name : NULL;
+}
+
+size_t ifp_sequence_count(const ifp_package *parsed, size_t index) {
+    return parsed && index < parsed->count ? parsed->animations[index].count : 0;
+}
+
+int ifp_sequence_view(const ifp_package *parsed, size_t index, size_t seq_index,
+                      ifp_sequence_info *out) {
+    if (!parsed || index >= parsed->count ||
+        seq_index >= parsed->animations[index].count || !out) return 0;
+    const animation *a = &parsed->animations[index];
+    const sequence *s = &a->sequences[seq_index];
+    *out = (ifp_sequence_info){s->name, s->bone, s->translated, s->count};
+    return 1;
+}
+
+int32_t ifp_frame_value(const ifp_package *parsed, size_t index, size_t seq,
+                        size_t key, unsigned component) {
+    if (!parsed || index >= parsed->count || seq >= parsed->animations[index].count ||
+        key >= parsed->animations[index].sequences[seq].count || component >= 8) return 0;
+    return parsed->animations[index].sequences[seq].frames[key].value[component];
 }
 
 static unsigned char lower(unsigned char c) {

@@ -1,4 +1,4 @@
-import {addHandlingFile, directoryFiles, indexFiles,
+import {addHandlingFile, directoryFiles, indexFiles, missingFiles,
         missingConversionFiles, selectedFiles} from './folder.mjs';
 import {convertOriginalIMGs} from './local_imgs.mjs';
 import {convertOriginalEntrances} from './local_entrances.mjs';
@@ -10,6 +10,7 @@ import {convertOriginalPeds} from './local_peds.mjs';
 import {convertOriginalVehicles} from './local_vehicles.mjs';
 import {convertOriginalWorld} from './local_world.mjs';
 import {packageConverted} from './package.mjs';
+import {packageOriginal} from './package_original.mjs';
 import {downloadROM, latestRelease} from './releases.mjs';
 
 const releaseStatus = document.querySelector('#release');
@@ -21,6 +22,7 @@ const handlingButton = document.querySelector('#handling-button');
 const handlingInput = document.querySelector('#handling');
 const romInput = document.querySelector('#rom');
 const variant = document.querySelector('#variant');
+const manualOptions = document.querySelector('#manual-options');
 const convertedInput = document.querySelector('#converted');
 const packageStatus = document.querySelector('#package-status');
 const exportButton = document.querySelector('#export');
@@ -36,9 +38,32 @@ let steps = 1;
 let finished = 0;
 let weight = 1;
 let sequence = [];
+let profiles = null;
+
+fetch('./profiles.json').then(response => {
+    if (!response.ok) throw new Error('Could not load target profiles.');
+    return response.json();
+}).then(value => {
+    profiles = value;
+    variant.replaceChildren(...Object.entries(value).map(([name, profile]) => {
+        const option = document.createElement('option');
+        option.value = name;
+        option.textContent = profile.platform === 'nds' ?
+            `Nintendo ${name === 'nds' ? 'DS' : 'DSi'} (.${name})` :
+            `PC ${name} (original assets only)`;
+        return option;
+    }));
+    updateTarget();
+}).catch(error => {
+    exportButton.disabled = true;
+    packageStatus.textContent = error.message;
+});
 
 function canExport() {
-    return converted.length > 0 || !!(files && !originalMissing.length);
+    if (!profiles) return false;
+    return profiles[variant.value]?.platform === 'pc' ?
+        !!(files && !missingFiles(files).length) :
+        converted.length > 0 || !!(files && !originalMissing.length);
 }
 
 function setTotal(value) {
@@ -87,6 +112,20 @@ function updateReleaseLink() {
     }
 }
 
+function updateTarget() {
+    const pc = profiles?.[variant.value]?.platform === 'pc';
+    manualOptions.hidden = pc;
+    document.querySelector('.intro').textContent = pc ?
+        'Select your GTA San Andreas folder to package the unmodified files. A PC executable is not available yet.' :
+        'Select your GTA San Andreas folder to create an SD card ZIP.';
+    updateReleaseLink();
+    if (files) {
+        originalMissing = ['checking'];
+        refreshSelection();
+    }
+    exportButton.disabled = !canExport();
+}
+
 latestRelease().then(value => {
     release = value;
     releaseStatus.textContent = value.tag ?
@@ -97,12 +136,14 @@ latestRelease().then(value => {
 }).catch(error => {
     releaseStatus.textContent = error.message;
 });
-variant.addEventListener('change', updateReleaseLink);
+variant.addEventListener('change', updateTarget);
 
 async function refreshSelection() {
     const selected = files;
-    const missing = await missingConversionFiles(selected);
-    if (selected !== files) return;
+    const mode = variant.value;
+    const missing = profiles?.[mode]?.platform === 'pc' ?
+        missingFiles(selected) : await missingConversionFiles(selected);
+    if (selected !== files || mode !== variant.value) return;
     originalMissing = missing;
     const nearby = missing.includes('data/handling.cfg') ?
         [...files.keys()].filter(path => path.includes('handling')).slice(0, 8) : [];
@@ -110,10 +151,13 @@ async function refreshSelection() {
         `Missing files: ${missing.join(', ')}${missing.includes('data/handling.cfg') ?
             ` (indexed ${files.size} files; handling-like paths: ${nearby.join(', ') || 'none'})` : ''}` :
         `Installation found: ${files.size} files, initial checks passed.`;
-    handlingButton.hidden = !missing.includes('data/handling.cfg');
+    handlingButton.hidden = profiles?.[variant.value]?.platform === 'pc' ||
+        !missing.includes('data/handling.cfg');
     exportButton.disabled = !canExport();
     if (!missing.length && !converted.length)
-        packageStatus.textContent = 'Ready to convert from the original installation.';
+        packageStatus.textContent = profiles?.[variant.value]?.platform === 'pc' ?
+            'Ready to package original files (no PC executable yet).' :
+            'Ready to convert from the original installation.';
 }
 
 async function select(entries) {
@@ -205,8 +249,48 @@ convertedInput.addEventListener('change', async () => {
     await selectConverted(selectedFiles(convertedInput.files));
 });
 
+async function exportPC() {
+    if (!files || missingFiles(files).length)
+        throw new Error('Select a valid original GTA San Andreas folder.');
+    if (!('showSaveFilePicker' in window))
+        throw new Error('PC archives require a browser with streaming file saves (Edge or Chrome over HTTPS or localhost).');
+    const mode = variant.value;
+    const handle = await window.showSaveFilePicker({
+        suggestedName: `sarewrite-${mode}-assets.zip`,
+        types: [{description: 'ZIP archive', accept: {'application/zip': ['.zip']}}]
+    });
+    const destination = await handle.createWritable();
+    try {
+        await packageOriginal({target: mode,
+            files: [...files].map(([path, file]) => ({path, file})),
+            destination, progress: report});
+        packageStatus.textContent = 'Original assets ZIP created locally (no PC executable yet).';
+    } catch (error) {
+        await destination.abort().catch(() => {});
+        throw error;
+    }
+}
+
 exportButton.addEventListener('click', async () => {
     exportButton.disabled = true;
+    if (profiles?.[variant.value]?.platform === 'pc') {
+        try {
+            steps = 1;
+            finished = 0;
+            weight = 1;
+            sequence = [];
+            totalProgress.max = 1;
+            totalProgress.value = 0;
+            totalPercent.textContent = '0%';
+            report('Packaging original files…');
+            await exportPC();
+        } catch (error) {
+            if (error.name !== 'AbortError') packageStatus.textContent = error.message;
+        } finally {
+            exportButton.disabled = !canExport();
+        }
+        return;
+    }
     const original = files && !originalMissing.length ? files : null;
     steps = original ? 14 : 1;
     finished = 0;

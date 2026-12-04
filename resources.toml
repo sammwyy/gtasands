@@ -1,10 +1,10 @@
 # =============================================================================
-# GTA:SA -> NDS asset build configuration (tools/assets.mjs)
+# GTA:SA -> NDS asset build configuration (tools/portable/asset_build.c)
 #
-#   node tools/assets.mjs sync --source "GTA San Andreas" --output game
-#   node tools/assets.mjs build --source game --output nitrofs
-#   node tools/assets.mjs report      # size per section vs budget
-#   make assets / make                # same, from the Makefile
+#   make sync SOURCE="/path/to/GTA San Andreas"
+#   make assets SOURCE=game
+#   build/asset_build --source game --output nitrofs --section world
+#   make build
 #
 # Params resolve as: [defaults.<handler>] -> [<section>.<handler>] -> matching
 # [[<section>.rule]] (in order) -> [global] multipliers.

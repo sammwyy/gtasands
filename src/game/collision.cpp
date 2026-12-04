@@ -1,21 +1,24 @@
 #include "game/collision.h"
 
 #include <math.h>
-#include <nds.h>
 #include <string.h>
 
-#include "assets/ds_formats.h"
-#include "game/debugopts.h"
+#include "backend/math.h"
+#include "backend/perf.h"
+#include "engine/types.h"
+#include "game/collision_internal.h"
+#include "game/collision_types.h"
 #include "game/player.h"
 #include "game/world.h"
-#include "hud/hud.h"
 #include "mem/mem.h"
-#include "platform/timing.h"
-#include "render/overlay.h"
+#include "platform/collision_source.h"
+#include "platform/frame_clock.h"
+#include "platform/log.h"
 
 namespace col {
 
 using namespace mem::budget;
+using namespace internal;
 
 // cu = collision units, 1/128 m (the record vertices); positions here are
 // SA world or model space in cu, int32.
@@ -25,22 +28,9 @@ static constexpr int MAX_WANTS = 8;
 static constexpr u32 UPDATE_US = 1500;       // streaming per in-game frame
 static constexpr u32 PRELOAD_US = 8000;      // per loading-screen slice
 static constexpr u32 PRELOAD_MAX_VBLANKS = 300;
-static constexpr int32_t WALL_NZ = 2458;     // |n.z| below 0.6 (4.12) = wall for pushSphere
-static constexpr int DBG_SLOT = 12;          // matrix slot with the view (world 13, CJ 14..30)
 static constexpr uint32_t GATHER_FRAMES = 8; // near list rebuild period
 
-struct Ref { ds::WorldCol* data; uint32_t lastUse; };
-
-// A near instance: its transform (SA rows: world = pos + sum_k l_k * r[k])
-// copied out of the sector window so it survives world::update.
-struct Near {
-	int32_t pos[3];           // SA, 20.12
-	int16_t r[9];             // rows right / forward / up in SA axes, 4.12
-	uint16_t model;
-	const ds::WorldCol* c;
-	int32_t dist;             // player -> volume sphere, 1/16 m
-	int32_t lo[3], hi[3];     // world AABB of the volumes, SA cu (first test of every query)
-};
+struct Ref { Model* data; uint32_t lastUse; };
 
 static inline bool aabbHit(const Near& n, const int32_t lo[3], const int32_t hi[3]) {
 	return lo[0] <= n.hi[0] && hi[0] >= n.lo[0] && lo[1] <= n.hi[1] && hi[1] >= n.lo[1] && lo[2] <= n.hi[2] &&
@@ -49,15 +39,7 @@ static inline bool aabbHit(const Near& n, const int32_t lo[3], const int32_t hi[
 
 struct Want { uint16_t model; int32_t key; };
 
-struct View {
-	const ds::WorldColSphere* sph;
-	const ds::WorldColBox* box;
-	const ds::WorldColNode* node;
-	const ds::WorldColFace* face;
-	const int16_t* vert;
-};
-
-static ds::WorldColIndex* s_index;
+static ModelIndex* s_index;
 static Ref* s_refs;
 static int s_numModels;
 static Near s_near[COL_NEAR_MAX];
@@ -75,6 +57,11 @@ static Stats s_stats;
 static world::SectorView s_sv[WORLD_SECTOR_SLOTS];
 
 const Stats& stats() { return s_stats; }
+const Near* debugNear(int& count) {
+	count = s_numNear;
+	return s_index ? s_near : nullptr;
+}
+void debugFaceCount(uint16_t count) { s_stats.debugFaces = count; }
 bool available() { return s_index != nullptr; }
 bool pending() { return s_stats.missing != 0 || world::sectorsPending(); }
 bool nearPending() { return s_stats.missing != 0 || world::nearSectorsPending() || s_nearDirty; }
@@ -87,7 +74,7 @@ static inline int32_t frac16(int64_t num, int64_t den) {
 		den >>= 1;
 		num >>= 1;
 	}
-	return den > 0 ? div64(num << 16, (s32)den) : 0;
+	return den > 0 ? math_backend::divide64(num << 16, (s32)den) : 0;
 }
 
 // (num << 16) / den clamped to +-2^30 (slab entry/exit parameters)
@@ -95,80 +82,11 @@ static inline int32_t slab16(int32_t num, int32_t den) {
 	const int64_t n = (int64_t)num << 16;
 	const int64_t lim = (int64_t)(den < 0 ? -den : den) << 30;
 	if (n >= lim || -n >= lim) return (n < 0) != (den < 0) ? -(1 << 30) : (1 << 30);
-	return div64(n, den);
+	return math_backend::divide64(n, den);
 }
 
 // soft float: one multiply + convert (truncation, < 1 cu off)
 static inline int32_t cu(float m) { return (int32_t)(m * 128.0f); }
-
-static View view(const ds::WorldCol* c) {
-	const uint8_t* p = (const uint8_t*)(c + 1);
-	View v;
-	v.sph = (const ds::WorldColSphere*)p;
-	p += c->numSpheres * sizeof(ds::WorldColSphere);
-	v.box = (const ds::WorldColBox*)p;
-	p += c->numBoxes * sizeof(ds::WorldColBox);
-	v.node = (const ds::WorldColNode*)p;
-	p += c->numNodes * sizeof(ds::WorldColNode);
-	v.face = (const ds::WorldColFace*)p;
-	p += c->numFaces * sizeof(ds::WorldColFace);
-	v.vert = (const int16_t*)p;
-	return v;
-}
-
-// SA world cu -> model space cu
-static inline void toLocal(const Near& n, const int32_t w[3], int32_t l[3]) {
-	const int32_t d0 = w[0] - (n.pos[0] >> 5), d1 = w[1] - (n.pos[1] >> 5), d2 = w[2] - (n.pos[2] >> 5);
-	for (int k = 0; k < 3; k++) l[k] = (d0 * n.r[k * 3] + d1 * n.r[k * 3 + 1] + d2 * n.r[k * 3 + 2]) >> 12;
-}
-
-// model-space vector -> SA world (no translation)
-static inline void toWorldDir(const Near& n, const int32_t l[3], int32_t w[3]) {
-	for (int j = 0; j < 3; j++) w[j] = (l[0] * n.r[j] + l[1] * n.r[3 + j] + l[2] * n.r[6 + j]) >> 12;
-}
-
-// world z of a model-space unit normal (4.12)
-static inline int32_t worldNz(const Near& n, const int16_t nl[3]) {
-	return (nl[0] * n.r[2] + nl[1] * n.r[5] + nl[2] * n.r[8]) >> 12;
-}
-
-static inline bool overlaps(const int16_t mn[3], const int16_t mx[3], const int32_t lo[3], const int32_t hi[3]) {
-	return lo[0] <= mx[0] && hi[0] >= mn[0] && lo[1] <= mx[1] && hi[1] >= mn[1] && lo[2] <= mx[2] && hi[2] >= mn[2];
-}
-
-// Triangle bbox vs [lo, hi]: rejects most faces of an overlapping BVH leaf
-// before any multiply.
-static inline bool faceOverlaps(const int16_t* const v[3], const int32_t lo[3], const int32_t hi[3]) {
-	s_faceTests++;
-	for (int k = 0; k < 3; k++) {
-		const int32_t a = v[0][k], b = v[1][k], c = v[2][k];
-		if ((a < lo[k] && b < lo[k] && c < lo[k]) || (a > hi[k] && b > hi[k] && c > hi[k])) return false;
-	}
-	return true;
-}
-
-// Faces whose bbox overlaps [lo, hi], down the face BVH.
-template <class F>
-static inline void forFaces(const ds::WorldCol* c, const View& v, const int32_t lo[3], const int32_t hi[3], F&& fn) {
-	if (!c->numNodes) return;
-	uint16_t stack[48];
-	int sp = 0;
-	stack[sp++] = 0;
-	while (sp) {
-		const ds::WorldColNode& nd = v.node[stack[--sp]];
-		if (!overlaps(nd.min, nd.max, lo, hi)) continue;
-		if (nd.b & 0x8000) {
-			for (int fi = nd.a, end = nd.a + (nd.b & 0x7FFF); fi < end; fi++) {
-				const ds::WorldColFace& f = v.face[fi];
-				const int16_t* const tri[3] = { v.vert + f.a * 3, v.vert + f.b * 3, v.vert + f.c * 3 };
-				if (faceOverlaps(tri, lo, hi)) fn(f, tri);
-			}
-		} else if (sp + 2 <= (int)(sizeof stack / sizeof stack[0])) {
-			stack[sp++] = nd.b;
-			stack[sp++] = nd.a;
-		}
-	}
-}
 
 // Point h on the plane of CCW triangle (v0, v1, v2) with normal n: inside
 // every edge, with ~1 cu of slack so shared edges never leak.
@@ -195,7 +113,7 @@ static bool inside(const int16_t* const v[3], const int16_t n[3], const int32_t 
 // ----------------------------------------------------------------------------
 struct LocalHit { int32_t t; int16_t n[3]; uint8_t surface, light; };
 
-static void castLocal(const ds::WorldCol* c, const int32_t O[3], const int32_t E[3], LocalHit& best) {
+static void castLocal(const Model* c, const int32_t O[3], const int32_t E[3], LocalHit& best) {
 	int32_t lo[3], hi[3];
 	for (int k = 0; k < 3; k++) {
 		lo[k] = O[k] < E[k] ? O[k] : E[k];
@@ -204,7 +122,7 @@ static void castLocal(const ds::WorldCol* c, const int32_t O[3], const int32_t E
 	if (!overlaps(c->bmin, c->bmax, lo, hi)) return;
 	const View v = view(c);
 	const int32_t D[3] = { E[0] - O[0], E[1] - O[1], E[2] - O[2] };
-	forFaces(c, v, lo, hi, [&](const ds::WorldColFace& f, const int16_t* const tri[3]) {
+	forFaces(c, v, lo, hi, [&](const Face& f, const int16_t* const tri[3]) {
 		const int16_t* a = tri[0];
 		const int64_t s0 = (int64_t)(O[0] - a[0]) * f.n[0] + (int64_t)(O[1] - a[1]) * f.n[1] + (int64_t)(O[2] - a[2]) * f.n[2];
 		if (s0 <= 0) return;
@@ -216,9 +134,9 @@ static void castLocal(const ds::WorldCol* c, const int32_t O[3], const int32_t E
 		                       O[2] + (int32_t)(((int64_t)D[2] * t) >> 16) };
 		if (!inside(tri, f.n, h)) return;
 		best = { t, { f.n[0], f.n[1], f.n[2] }, f.surface, f.light };
-	});
+	}, &s_faceTests);
 	for (int bi = 0; bi < c->numBoxes; bi++) {
-		const ds::WorldColBox& b = v.box[bi];
+		const Box& b = v.box[bi];
 		if (!overlaps(b.min, b.max, lo, hi)) continue;
 		int32_t tin = INT32_MIN, tout = 1 << 16;
 		int axis = -1;
@@ -241,7 +159,7 @@ static void castLocal(const ds::WorldCol* c, const int32_t O[3], const int32_t E
 		best = h;
 	}
 	for (int si = 0; si < c->numSpheres; si++) {
-		const ds::WorldColSphere& s = v.sph[si];
+		const Sphere& s = v.sph[si];
 		if (lo[0] > s.c[0] + s.r || hi[0] < s.c[0] - s.r || lo[1] > s.c[1] + s.r || hi[1] < s.c[1] - s.r ||
 		    lo[2] > s.c[2] + s.r || hi[2] < s.c[2] - s.r)
 			continue;
@@ -281,7 +199,7 @@ static inline void forNear(F&& fn) {
 }
 
 bool castSegmentCu(const int32_t wa[3], const int32_t wb[3], HitCu& hit) {
-	const u32 t0 = timing::ticks();
+	const perf::Tick t0 = perf::ticks();
 	LocalHit best = { 1 << 16, { 0, 0, 0 }, 0, 0 };
 	const Near* bestN = nullptr;
 	int32_t lo[3], hi[3];
@@ -298,7 +216,7 @@ bool castSegmentCu(const int32_t wa[3], const int32_t wb[3], HitCu& hit) {
 		castLocal(n.c, O, E, best);
 		if (best.t != before) bestN = &n;
 	});
-	s_queryUs += timing::usSince(t0);
+	s_queryUs += perf::usSince(t0);
 	if (!bestN) return false;
 	hit.t = best.t;
 	for (int k = 0; k < 3; k++) hit.p[k] = wa[k] + (int32_t)(((int64_t)(wb[k] - wa[k]) * best.t) >> 16);
@@ -358,7 +276,7 @@ static bool sphereCore(int32_t w[3], int32_t rc, bool walls, uint8_t* surface) {
 			const int32_t wl[3] = { w[0] - rc, w[1] - rc, w[2] - rc }, wh[3] = { w[0] + rc, w[1] + rc, w[2] + rc };
 			if (!aabbHit(n, wl, wh)) return;
 		}
-		const ds::WorldCol* c = n.c;
+		const Model* c = n.c;
 		int32_t C[3];
 		toLocal(n, w, C);
 		const int32_t lo[3] = { C[0] - rc, C[1] - rc, C[2] - rc }, hi[3] = { C[0] + rc, C[1] + rc, C[2] + rc };
@@ -369,7 +287,9 @@ static bool sphereCore(int32_t w[3], int32_t rc, bool walls, uint8_t* surface) {
 		auto push = [&](const int32_t dir[3], int32_t len, int32_t amount) {
 			if (len <= 0 || amount <= 0) return;
 			// |dir| <= 4096 and amount < 2^15 here: fits the 32-bit hardware divide
-			const int32_t pl[3] = { div32(dir[0] * amount, len), div32(dir[1] * amount, len), div32(dir[2] * amount, len) };
+			const int32_t pl[3] = { math_backend::divide32(dir[0] * amount, len),
+			                        math_backend::divide32(dir[1] * amount, len),
+			                        math_backend::divide32(dir[2] * amount, len) };
 			int32_t pw[3];
 			toWorldDir(n, pl, pw);
 			w[0] += pw[0];
@@ -382,10 +302,10 @@ static bool sphereCore(int32_t w[3], int32_t rc, bool walls, uint8_t* surface) {
 			const int32_t d[3] = { C[0] - q[0], C[1] - q[1], C[2] - q[2] };
 			const int64_t d2 = (int64_t)d[0] * d[0] + (int64_t)d[1] * d[1] + (int64_t)d[2] * d[2];
 			if (d2 >= (int64_t)reach * reach || d2 == 0) return;
-			const int32_t len = (int32_t)sqrt64(d2);
+			const int32_t len = (int32_t)math_backend::squareRoot64(d2);
 			push(d, len, reach - len);
 		};
-		forFaces(c, v, lo, hi, [&](const ds::WorldColFace& f, const int16_t* const tri[3]) {
+		forFaces(c, v, lo, hi, [&](const Face& f, const int16_t* const tri[3]) {
 			const int32_t nz = worldNz(n, f.n);
 			if (walls && (nz > WALL_NZ || nz < -WALL_NZ)) return;
 			const int16_t* a = tri[0];
@@ -408,9 +328,9 @@ static bool sphereCore(int32_t w[3], int32_t rc, bool walls, uint8_t* surface) {
 				if (d2 < bd) { bd = d2; memcpy(best, e, sizeof best); }
 			}
 			pushFrom(best, rc);
-		});
+		}, &s_faceTests);
 		for (int bi = 0; bi < c->numBoxes; bi++) {
-			const ds::WorldColBox& b = v.box[bi];
+			const Box& b = v.box[bi];
 			if (!overlaps(b.min, b.max, lo, hi)) continue;
 			int32_t q[3];
 			bool in = true;
@@ -434,7 +354,7 @@ static bool sphereCore(int32_t w[3], int32_t rc, bool walls, uint8_t* surface) {
 			push(d, 1, pen + rc);
 		}
 		for (int si = 0; si < c->numSpheres; si++) {
-			const ds::WorldColSphere& s = v.sph[si];
+			const Sphere& s = v.sph[si];
 			if (lo[0] > s.c[0] + s.r || hi[0] < s.c[0] - s.r || lo[1] > s.c[1] + s.r || hi[1] < s.c[1] - s.r ||
 			    lo[2] > s.c[2] + s.r || hi[2] < s.c[2] - s.r)
 				continue;
@@ -447,12 +367,12 @@ static bool sphereCore(int32_t w[3], int32_t rc, bool walls, uint8_t* surface) {
 
 bool pushSphere(float& x, float& y, float z, float r) {
 	if (!s_numNear) return false;
-	const u32 t0 = timing::ticks();
+	const perf::Tick t0 = perf::ticks();
 	int32_t w[3] = { cu(x), cu(y), cu(z) };
 	const bool touched = sphereCore(w, (int32_t)(r * 128.0f), true, nullptr);
 	x = (float)w[0] * (1.0f / 128.0f);
 	y = (float)w[1] * (1.0f / 128.0f);
-	const u32 us = timing::usSince(t0);
+	const u32 us = perf::usSince(t0);
 	s_queryUs += us;
 	s_pushUs += us;
 	return touched;
@@ -460,12 +380,12 @@ bool pushSphere(float& x, float& y, float z, float r) {
 
 bool sphereContactCu(const int32_t c[3], int32_t rc, int32_t out[3], uint8_t& surface) {
 	if (!s_numNear || !s_numSub) return false;
-	const u32 t0 = timing::ticks();
+	const perf::Tick t0 = perf::ticks();
 	int32_t w[3] = { c[0], c[1], c[2] };
 	surface = 0;
 	const bool touched = sphereCore(w, rc, false, &surface);
 	for (int k = 0; k < 3; k++) out[k] = w[k] - c[k];
-	const u32 us = timing::usSince(t0);
+	const u32 us = perf::usSince(t0);
 	s_queryUs += us;
 	s_pushUs += us;
 	return touched && (out[0] || out[1] || out[2]);
@@ -518,18 +438,18 @@ static bool evictOne() {
 }
 
 static bool load(uint16_t model) {
-	const ds::WorldColIndex& ix = s_index[model];
+	const ModelIndex& ix = s_index[model];
 	if (s_refs[model].data || !ix.offset) return true;
 	while (s_bytes + ix.size > COL_CACHE_BYTES)
 		if (!evictOne()) return false;
-	ds::WorldCol* c = (ds::WorldCol*)mem::alloc(ix.size, mem::TAG_COL);
+	Model* c = (Model*)mem::alloc(ix.size, mem::TAG_COL);
 	// collision under CJ matters more than a far map model
-	if (!c && world::releaseRam(ix.size)) c = (ds::WorldCol*)mem::alloc(ix.size, mem::TAG_COL);
+	if (!c && world::releaseRam(ix.size)) c = (Model*)mem::alloc(ix.size, mem::TAG_COL);
 	if (!c) {
-		hud::log("\x1b[33mcol: no RAM for model %u (%luB)\x1b[39m", model, (unsigned long)ix.size);
+		logging::message("\x1b[33mcol: no RAM for model %u (%luB)\x1b[39m", model, (unsigned long)ix.size);
 		return false;
 	}
-	if (!world::readAt(ix.offset, c, ix.size)) {
+	if (!collision_source::model(ix, c)) {
 		mem::free(c);
 		s_index[model].offset = 0;   // broken record: never ask again
 		return true;
@@ -553,15 +473,15 @@ static void gather(float x, float y, float z) {
 		const int32_t dx = sv.c[0] - p[0], dy = sv.c[1] - p[1], dz = sv.c[2] - p[2];
 		if (iabs(dx) > 0x4000 || iabs(dy) > 0x4000 || iabs(dz) > 0x4000) continue;
 		// sector reach is from the render radii: collision can stick out a bit
-		if ((int32_t)sqrt32(dx * dx + dy * dy + dz * dz) - sv.reach > (STREAM_M + 32) * 16) continue;
+		if ((int32_t)math_backend::squareRoot32(dx * dx + dy * dy + dz * dz) - sv.reach > (STREAM_M + 32) * 16) continue;
 		for (int i = 0; i < sv.count; i++) {
 			const world::Instance& in = sv.inst[i];
-			const ds::WorldColIndex& ix = s_index[in.model];
+			const ModelIndex& ix = s_index[in.model];
 			if (!ix.offset || !world::detailVisible(in.model)) continue;
 			const int32_t ex = (in.pos[0] >> 8) - p[0], ey = (in.pos[1] >> 8) - p[1], ez = (in.pos[2] >> 8) - p[2];
 			const int32_t reach = STREAM_M * 16 + ix.radius;
 			if (iabs(ex) > reach || iabs(ey) > reach || iabs(ez) > reach || reach > 0x6000) continue;
-			const int32_t d = (int32_t)sqrt32(ex * ex + ey * ey + ez * ez) - ix.radius;
+			const int32_t d = (int32_t)math_backend::squareRoot32(ex * ex + ey * ey + ez * ez) - ix.radius;
 			if (d >= STREAM_M * 16) continue;
 			Ref& rf = s_refs[in.model];
 			const bool close = d < GATHER_M * 16;
@@ -583,7 +503,7 @@ static void gather(float x, float y, float z) {
 			n.c = rf.data;
 			n.dist = d;
 			// world AABB of the model-space bbox: centre + |R|^T * half extents
-			const ds::WorldCol* c = rf.data;
+			const Model* c = rf.data;
 			int32_t cl[3], el[3], cw[3];
 			for (int k = 0; k < 3; k++) {
 				cl[k] = (c->bmin[k] + c->bmax[k]) / 2;
@@ -602,17 +522,17 @@ static void gather(float x, float y, float z) {
 }
 
 static void stream(u32 budgetUs) {
-	const u32 t0 = timing::ticks();
+	const perf::Tick t0 = perf::ticks();
 	for (int i = 0; i < s_numWant; i++) {
 		// anything the player can touch right now loads even past the budget
-		if (timing::usSince(t0) >= budgetUs && s_want[i].key >= GATHER_M * 16) break;
+		if (perf::usSince(t0) >= budgetUs && s_want[i].key >= GATHER_M * 16) break;
 		if (!load(s_want[i].model)) break;
 	}
 	s_stats.wants = (uint16_t)s_numWant;
 }
 
 static void step(float x, float y, float z, u32 budgetUs) {
-	const u32 t0 = timing::ticks();
+	const perf::Tick t0 = perf::ticks();
 	s_frame++;
 	s_stats.queryUs = (uint16_t)(s_queryUs > 0xFFFF ? 0xFFFF : s_queryUs);
 	s_stats.pushUs = (uint16_t)(s_pushUs > 0xFFFF ? 0xFFFF : s_pushUs);
@@ -648,7 +568,7 @@ static void step(float x, float y, float z, u32 budgetUs) {
 	}
 	s_stats.nearCount = (uint16_t)s_numNear;
 	s_stats.bytes = s_bytes;
-	s_stats.updateUs = (uint16_t)timing::usSince(t0);
+	s_stats.updateUs = (uint16_t)perf::usSince(t0);
 }
 
 void update(float x, float y, float z) {
@@ -671,25 +591,24 @@ bool preloadAreaStep(float x, float y, float z) {
 bool initStep() {
 	if (s_step == 0) {
 		s_step = 2;
-		const uint32_t off = world::colOffset();
 		const int nm = world::numModels();
-		if (!off || !nm) {
-			hud::log("\x1b[33mcol: no collision in world.dwld\x1b[39m");
+		if (!collision_source::available() || !nm) {
+			logging::message("\x1b[33mcol: no collision data\x1b[39m");
 			return true;
 		}
-		s_index = (ds::WorldColIndex*)mem::alloc(sizeof(ds::WorldColIndex) * nm, mem::TAG_COL);
+		s_index = (ModelIndex*)mem::alloc(sizeof(ModelIndex) * nm, mem::TAG_COL);
 		s_refs = (Ref*)mem::zalloc(sizeof(Ref) * nm, mem::TAG_COL);
-		if (!s_index || !s_refs || !world::readAt(off, s_index, sizeof(ds::WorldColIndex) * nm)) {
+		if (!s_index || !s_refs || !collision_source::index(s_index, nm)) {
 			mem::free(s_index);
 			mem::free(s_refs);
 			s_index = nullptr;
 			s_refs = nullptr;
-			hud::log("\x1b[31mcol: index read failed\x1b[39m");
+			logging::message("\x1b[31mcol: index read failed\x1b[39m");
 			return true;
 		}
 		s_numModels = nm;
 		s_step = 1;
-		s_preloadT0 = timing::vblanks();
+		s_preloadT0 = frame_clock::vblanks();
 		return false;
 	}
 	if (s_step == 2) return true;
@@ -697,166 +616,12 @@ bool initStep() {
 	s_nearDirty = true;
 	s_stats.wants = 0;
 	step(player::g.x, player::g.y, player::g.z, PRELOAD_US);
-	if (!s_stats.wants || timing::vblanks() - s_preloadT0 > PRELOAD_MAX_VBLANKS) {
-		hud::log("col preload: %u models %uK, near %u", s_stats.models, (unsigned)(s_bytes >> 10), s_stats.nearCount);
+	if (!s_stats.wants || frame_clock::vblanks() - s_preloadT0 > PRELOAD_MAX_VBLANKS) {
+		logging::message("col preload: %u models %uK, near %u", s_stats.models, (unsigned)(s_bytes >> 10), s_stats.nearCount);
 		s_step = 2;
 		return true;
 	}
 	return false;
-}
-
-// ----------------------------------------------------------------------------
-// Debug overlay
-// ----------------------------------------------------------------------------
-struct DbgCtx {
-	int32_t o[3];             // GL origin, SA 20.12
-	float px, py, pz;         // player, SA
-	int order[COL_NEAR_MAX];
-	int count;
-	int maxFaces;
-	bool ground;
-	float gx, gy, gz;
-};
-
-static void instanceMatrix(const DbgCtx& d, const Near& n) {
-	// GL basis rows (x, z, -y) of the SA rows, x32: a raw cu vertex as v16 is
-	// cu / 4096, the matrix brings it to metres
-	MATRIX_RESTORE = DBG_SLOT;
-	for (int k = 0; k < 3; k++) {
-		MATRIX_MULT4x3 = (s32)n.r[k * 3] * 32;
-		MATRIX_MULT4x3 = (s32)n.r[k * 3 + 2] * 32;
-		MATRIX_MULT4x3 = -(s32)n.r[k * 3 + 1] * 32;
-	}
-	MATRIX_MULT4x3 = n.pos[0] - d.o[0];
-	MATRIX_MULT4x3 = n.pos[2] - d.o[2];
-	MATRIX_MULT4x3 = d.o[1] - n.pos[1];
-}
-
-static inline void vtx(int32_t x, int32_t y, int32_t z) {
-	GFX_VERTEX16 = (u32)(u16)(s16)x | ((u32)(u16)(s16)y << 16);
-	GFX_VERTEX16 = (u32)(u16)(s16)z;
-}
-
-static void emitDebug(void* ctx) {
-	DbgCtx& d = *(DbgCtx*)ctx;
-	const int32_t range = dbg::opts.colRange * 128;
-	const int32_t pw[3] = { cu(d.px), cu(d.py), cu(d.pz + 1.0f) };
-	int faces = 0;
-	overlay::polyFmt(0);   // wireframe
-	for (int oi = 0; oi < d.count && faces < d.maxFaces; oi++) {
-		const Near& n = s_near[d.order[oi]];
-		const ds::WorldCol* c = n.c;
-		int32_t P[3];
-		toLocal(n, pw, P);
-		const int32_t lo[3] = { P[0] - range, P[1] - range, P[2] - range }, hi[3] = { P[0] + range, P[1] + range, P[2] + range };
-		if (!overlaps(c->bmin, c->bmax, lo, hi)) continue;
-		const View v = view(c);
-		instanceMatrix(d, n);
-		glBegin(GL_TRIANGLES);
-		forFaces(c, v, lo, hi, [&](const ds::WorldColFace& f, const int16_t* const tri[3]) {
-			if (faces >= d.maxFaces) return;
-			const int32_t nz = worldNz(n, f.n);
-			overlay::color(nz > WALL_NZ ? RGB15(6, 31, 8) : nz < -WALL_NZ ? RGB15(31, 6, 31) : RGB15(31, 18, 4));
-			for (int k = 0; k < 3; k++) vtx(tri[k][0], tri[k][1], tri[k][2]);
-			faces++;
-		});
-		glEnd();
-		glBegin(GL_QUADS);
-		overlay::color(RGB15(4, 28, 31));
-		for (int bi = 0; bi < c->numBoxes && faces + 6 <= d.maxFaces; bi++) {
-			const ds::WorldColBox& b = v.box[bi];
-			if (!overlaps(b.min, b.max, lo, hi)) continue;
-			const int16_t* m0 = b.min;
-			const int16_t* m1 = b.max;
-			for (int k = 0; k < 3; k++) {          // two faces per axis
-				const int u = (k + 1) % 3, w = (k + 2) % 3;
-				const int16_t sides[2] = { m0[k], m1[k] };
-				for (const int16_t side : sides) {
-					int32_t q[4][3];
-					const int16_t uu[4] = { m0[u], m1[u], m1[u], m0[u] }, ww[4] = { m0[w], m0[w], m1[w], m1[w] };
-					for (int j = 0; j < 4; j++) {
-						q[j][k] = side;
-						q[j][u] = uu[j];
-						q[j][w] = ww[j];
-						vtx(q[j][0], q[j][1], q[j][2]);
-					}
-				}
-			}
-			faces += 6;
-		}
-		overlay::color(RGB15(8, 12, 31));
-		for (int si = 0; si < c->numSpheres && faces + 3 <= d.maxFaces; si++) {
-			const ds::WorldColSphere& s = v.sph[si];
-			const int32_t r = s.r;
-			for (int k = 0; k < 3; k++) {          // three axis diamonds
-				const int u = (k + 1) % 3;
-				int32_t q[4][3];
-				for (int j = 0; j < 4; j++) {
-					q[j][0] = s.c[0]; q[j][1] = s.c[1]; q[j][2] = s.c[2];
-				}
-				q[0][k] += r; q[1][u] += r; q[2][k] -= r; q[3][u] -= r;
-				for (int j = 0; j < 4; j++) vtx(q[j][0], q[j][1], q[j][2]);
-			}
-			faces += 3;
-		}
-		glEnd();
-	}
-	s_stats.debugFaces = (uint16_t)faces;
-
-	// ped spheres + ground hit, player-local metres (v16 = m * 4096)
-	MATRIX_RESTORE = DBG_SLOT;
-	const float bx = d.px - (float)d.o[0] / 4096.0f, by = d.py - (float)d.o[1] / 4096.0f,
-	            bz = d.pz - (float)d.o[2] / 4096.0f;
-	auto gl = [&](float x, float y, float z) { vtx(floattov16(x), floattov16(z), floattov16(-y)); };
-	glBegin(GL_QUADS);
-	overlay::color(RGB15(22, 16, 31));   // not yellow: the skeleton overlay is
-	const float r = PED_RADIUS;
-	for (const float hz : PED_SPHERE_Z) {
-		const float cz = bz + hz;
-		gl(bx + r, by, cz); gl(bx, by + r, cz); gl(bx - r, by, cz); gl(bx, by - r, cz);
-		gl(bx + r, by, cz); gl(bx, by, cz + r); gl(bx - r, by, cz); gl(bx, by, cz - r);
-	}
-	glEnd();
-	if (d.ground) {
-		const float gx = d.gx - (float)d.o[0] / 4096.0f, gy = d.gy - (float)d.o[1] / 4096.0f,
-		            gz = d.gz - (float)d.o[2] / 4096.0f, k = 0.25f;
-		overlay::polyFmt(31);
-		glBegin(GL_TRIANGLES);
-		overlay::color(RGB15(31, 31, 31));
-		gl(gx - k, gy, gz); gl(gx + k, gy, gz); gl(gx + k, gy, gz);
-		gl(gx, gy - k, gz); gl(gx, gy + k, gz); gl(gx, gy + k, gz);
-		glEnd();
-	}
-}
-
-void drawDebug(float originX, float originY, float originZ, float px, float py, float pz) {
-	if (!dbg::opts.collision || !s_index) return;
-	static DbgCtx d;
-	d.o[0] = (int32_t)(originX * 4096.0f);
-	d.o[1] = (int32_t)(originY * 4096.0f);
-	d.o[2] = (int32_t)(originZ * 4096.0f);
-	d.px = px;
-	d.py = py;
-	d.pz = pz;
-	// nearest first, so the face budget drops the far ones
-	d.count = s_numNear;
-	for (int i = 0; i < s_numNear; i++) {
-		int j = i;
-		while (j > 0 && s_near[d.order[j - 1]].dist > s_near[i].dist) {
-			d.order[j] = d.order[j - 1];
-			j--;
-		}
-		d.order[j] = i;
-	}
-	d.maxFaces = dbg::opts.colPolys / (dbg::opts.colOutline ? 5 : 1);
-	Hit h;
-	d.ground = groundAt(px, py, pz + 0.5f, pz - 30.0f, h);
-	d.gx = h.x;
-	d.gy = h.y;
-	d.gz = h.z;
-	glStoreMatrix(DBG_SLOT);
-	overlay::draw(emitDebug, &d, dbg::opts.colOutline);
-	MATRIX_RESTORE = DBG_SLOT;
 }
 
 }

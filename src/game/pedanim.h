@@ -1,6 +1,6 @@
 #pragma once
 
-#include <nds/ndstypes.h>
+#include "engine/types.h"
 #include <stdint.h>
 
 #include "game/anim.h"
@@ -33,20 +33,20 @@ struct Set {
 
 void reset(Set& s);       // releases every clip
 // cj::pose semantics. `dt60` scales the blend-out of the clips not listed.
-void pose(Set& s, const mdl::Model* skel, const cj::Clip* clips, int n, int dt60 = 1);
+void pose(Set& s, const anim::Skeleton* skel, const cj::Clip* clips, int n, int dt60 = 1);
 float phase(const Set& s, const char* name);   // -1 when not playing
 bool ended(const Set& s, const char* name);
 bool playing(const Set& s, const char* name);
 int time(const Set& s, const char* name);       // play head in 1/60 s ticks, -1 when not playing
-void advance(Set& s, const mdl::Model* skel, int dt60);
+void advance(Set& s, const anim::Skeleton* skel, int dt60);
 // Blends the live slots into bone world matrices (numBones x 12).
-void evaluate(Set& s, const mdl::Model* skel, s32* world);
+void evaluate(Set& s, const anim::Skeleton* skel, s32* world);
 // True when the clip exists in the ped block (fallbacks for missing groups).
 bool exists(const char* name);
 
 // pedmove::PoseApi callbacks for one ped: bind() before calling
 // pedmove::setRealMoveAnim (the PoseApi has no context pointer).
-void bind(Set* s, const mdl::Model* skel, int dt60);
+void bind(Set* s, const anim::Skeleton* skel, int dt60);
 void apiPose(const cj::Clip* clips, int n);
 float apiPhase(const char* name);
 bool apiEnded(const char* name);

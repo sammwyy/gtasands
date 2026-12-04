@@ -23,8 +23,8 @@ struct DrawView {
 	int pedReserve;
 };
 
-// An instance as kept in RAM: same 36 bytes as ds::WorldInstance, but the
-// rotation rows are already converted to GL axes (SA (x,y,z) -> GL (x,z,-y)).
+// An instance in the active sector window. The NDS reader retains fixed-point
+// positions and converts rotation rows to GL axes (SA x,y,z -> GL x,z,-y).
 struct Instance {
 	int32_t pos[3];           // SA, 20.12
 	int16_t m[9];             // GL basis rows right/forward/up, 4.12
@@ -42,9 +42,6 @@ struct SectorView {
 	int32_t c[3], reach;      // bounding sphere (render radii), 1/16 m
 };
 int sectors(SectorView* out, int max);
-// Raw access to world.dwld (collision records live in it).
-bool readAt(uint32_t offset, void* dst, uint32_t bytes);
-uint32_t colOffset();         // ds::WorldHeader::colOffset (0 = no file)
 bool sectorsPending();        // the window around the player is still loading sectors
 bool nearSectorsPending();    // ... one of the 3x3 sectors around the player (>= 25 m of it)
 int numModels();

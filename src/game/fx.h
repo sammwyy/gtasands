@@ -1,7 +1,7 @@
 #pragma once
 
-#include <nds/arm9/math.h>
-#include <nds/ndstypes.h>
+#include "engine/types.h"
+#include "backend/math.h"
 #include <stdint.h>
 
 // Fixed point for the vehicle physics (the ARM9 has no FPU: a soft-float
@@ -39,14 +39,14 @@ inline q div(q a, q b) {
 	const int64_t n = (int64_t)a << SH;
 	const int64_t lim = (int64_t)(b < 0 ? -(int64_t)b : b) << 31;
 	if (n >= lim || -n >= lim) return (a < 0) != (b < 0) ? -INT32_MAX : INT32_MAX;
-	return div64(n, b);
+	return math_backend::divide64(n, b);
 }
 // 1 / b
 inline q inv(q b) { return div(ONE, b); }
 
 // sqrt of a q (a >= 0); sqrt of a Q48 int64 (dot products before the shift)
-inline q sqrt(q a) { return a <= 0 ? 0 : (q)sqrt64((int64_t)a << SH); }
-inline q sqrt48(int64_t a) { return a <= 0 ? 0 : (q)sqrt64(a); }
+inline q sqrt(q a) { return a <= 0 ? 0 : (q)math_backend::squareRoot64((int64_t)a << SH); }
+inline q sqrt48(int64_t a) { return a <= 0 ? 0 : (q)math_backend::squareRoot64(a); }
 
 // sin / cos: Taylor to x^7 inside +-pi/2 (steer angles, flight attitudes),
 // libnds' table for anything larger. Radians in q.
