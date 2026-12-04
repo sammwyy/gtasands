@@ -170,6 +170,7 @@ not the shared world contract; world loading/rendering still need separation.
 | `game/world.*` | streamed map: DWLD sector window, map model/texture streaming, GX list compile, culling + draw (section 6b) |
 | `game/entryexits.*` | IPL entry/exit table (DENX v3), marker, session-only unlock bit and area transitions with fade/preload |
 | `game/missions.*` | Limited translation of stock SCM mission IDs 2 (`INTRO`) and 11 (`INTRO1`), objective radar blip, authored house gate, versioned SD progress |
+| `game/scm_vm.*`, `game/scm_host.*` | Portable GTA SA SCM bytecode VM (6-chunk `main.scm` header/mission table, 44 KB globals, 32 KB paged bytecode cache, 32 threads, all 20 param/array/string types, `ANDOR`/NotFlag, 130+ core opcodes, fault isolation) and DS runtime host bridge |
 | `game/cutscene.*` | In-game cinematic timeline: bounded camera shots, fades, captions, skipping and simulation/audio pause; callable from missions |
 | `game/vehicledata.*`, `game/vehiclemodel.*`, `game/vehicle.*`, `game/vehphys.cpp`, `game/vehicleint.h`, `game/fx.*` | vehicles (section 6d): logical handling/selection, still-DS-specific model streaming + lit GX lists, shared-intent fixed-point physics, damage / fire / explosion / debris / lights |
 | `game/peddata.*`, `game/pedmodel.*`, `game/pedanim.*`, `game/peds.*` | random peds (section 6e): logical zone/path lookup and anim slots, still-DS-specific model streaming, CPopulation / CPopCycle / ped tasks / interactions |

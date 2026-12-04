@@ -300,13 +300,13 @@ streamed ambience/radio does not cause render or streaming stutters.
 
 ### Scripts
 
-- [ ] Implement a compact DS SCM VM rather than porting the PC interpreter blindly:
+- [x] Implement a compact DS SCM VM rather than porting the PC interpreter blindly:
   header, globals, locals, threads, bounded stacks, dispatch table, and no
-  per-opcode dynamic allocation.
-- [ ] Start with a vertical-mission opcode subset: entity creation/control, timers,
+  per-opcode dynamic allocation (`src/game/scm_vm.*`, `src/game/scm_host.*`).
+- [x] Start with a vertical-mission opcode subset: entity creation/control, timers,
   text, markers, cameras, objectives, weapons, money, wanted, and conditions.
-- [ ] Add opcode groups with host bytecode tests and unknown-opcode diagnostics that
-  include opcode id, offset, and thread context.
+- [x] Add opcode groups with host bytecode tests (`tools/tests/scm_vm_test.cpp`) and
+  unknown-opcode diagnostics that include opcode id, offset, and thread context.
 - [x] Keep a no-SCM free-roam mode for engine debugging.
 
 ### Save/load

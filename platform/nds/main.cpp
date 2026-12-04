@@ -11,6 +11,7 @@
 #include "game/peddata.h"
 #include "game/peds.h"
 #include "game/player.h"
+#include "game/scm_host.h"
 #include "game/sfx.h"
 #include "game/timecycle.h"
 #include "game/vehicle.h"
@@ -181,7 +182,10 @@ int main() {
 					player::update();
 					timing::setSection(timing::SEC_PLAYER, timing::usSince(pt));
 				}
-				if (!scene) missions::update();
+				if (!scene) {
+					missions::update();
+					scm_host::update();
+				}
 				weather::update(player::g.x, player::g.y, player::g.z);     // CWeather::Update
 				timecycle::update(player::g.x, player::g.y, player::g.z);   // CTimeCycle::Update
 				world::update(player::g.x, player::g.y);                    // sectors + model streaming

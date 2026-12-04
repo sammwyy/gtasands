@@ -20,6 +20,7 @@
 #include "game/missions.h"
 #include "game/peds.h"
 #include "game/player.h"
+#include "game/scm_host.h"
 #include "game/sfx.h"
 #include "game/streaming.h"
 #include "game/text/gxt.h"
@@ -146,6 +147,7 @@ static bool jobCol() {                                 // collision index + reco
 	return true;
 }
 static bool jobMissions() { missions::init(); return true; }
+static bool jobScm() { scm_host::init(); return true; }
 static bool jobPrologueText() {
 	if (missions::newGame() && !TheText.loadMission("game:/text/american.gxt", "INTRO1"))
 		hud::log("cutscene: INTRO1 text unavailable");
@@ -197,6 +199,7 @@ static bool (*const s_jobs[])() = {
 	jobZones,
 	jobEntryExits,
 	jobMissions,
+	jobScm,
 	jobPrologueText,
 	jobCutscene,
 	jobRadar,

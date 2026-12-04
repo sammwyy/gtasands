@@ -29,6 +29,7 @@
 #include "game/pedmodel.h"
 #include "game/peds.h"
 #include "game/player.h"
+#include "game/scm_host.h"
 #include "game/world.h"
 #include "game/vehicle.h"
 #include "game/vehicledata.h"
@@ -627,6 +628,46 @@ static void detailTest(int f) {
 }
 #endif
 
+#if defined(GTASADS_DEBUG) && defined(GTASADS_SCMTEST)
+static void scmTest(int f) {
+	if (f != 130) return;
+	FILE* out = fopen("fat:/gtasads_scmtest.txt", "w");
+	if (!out) return;
+	scm::Vm& vm = scm_host::vm();
+	char sb[160];
+	scm_host::statsLine(sb, sizeof sb);
+	fprintf(out, "init: %s globalBytes=%lu introOff=%lu\n",
+	        sb, (unsigned long)vm.header().globalBytes, (unsigned long)vm.missionOffset(2));
+	// Step real GTA SA mission 2 (INTRO) through the 32 KB paged cache on ARM9
+	vm.stopAllThreads();
+	const int tid = vm.startMission(2);
+	vm.update(16, 64);
+	scm_host::statsLine(sb, sizeof sb);
+	fprintf(out, "intro: tid=%d name=%s onMission=%ld %s\n",
+	        tid, tid >= 0 && vm.thread(tid) ? vm.thread(tid)->name : "?",
+	        (long)vm.globalInt(0x0664), sb);
+	vm.stopAllThreads();
+	// Run a compact compiled mission script that updates clock (07:45), awards $250, and finishes
+	static const uint8_t k_script[] = {
+		0xA4, 0x03, 0x09, 'D','S','T','E','S','T',0,0, // SCRIPT_NAME "DSTEST"
+		0xC0, 0x00, 0x04, 7, 0x04, 45,                 // SET_TIME_OF_DAY 7 45
+		0x09, 0x01, 0x04, 0, 0x05, 0xFA, 0x00,         // ADD_SCORE 0 250
+		0x4E, 0x00                                     // TERMINATE_THIS_SCRIPT
+	};
+	const int moneyBefore = player::g.money;
+	scm::Vm tmp;
+	tmp.setHost(&scm_host::host());
+	const bool bufOk = tmp.openBuffer(k_script, sizeof k_script, 256, false);
+	if (bufOk && tmp.startThread(0, 0, "dstest") >= 0) tmp.update(16, 64);
+	const uint32_t scriptOps = tmp.stats().commandsExecuted;
+	tmp.shutdown();
+	fprintf(out, "script: ok=%d ops=%lu money=%d->%d clock=%u:%02u heapok=%d\n",
+	        bufOk ? 1 : 0, (unsigned long)scriptOps,
+	        moneyBefore, player::g.money, player::g_clockH, player::g_clockM, (int)mem::check());
+	fclose(out);
+}
+#endif
+
 #if defined(GTASADS_DEBUG) && defined(GTASADS_CUTTEST)
 static void cutTest(int f) {
 	static FILE* out;
@@ -828,6 +869,9 @@ void draw() {
 #ifdef GTASADS_CUTTEST
 			cutTest(s_gameFrames);
 #endif
+#ifdef GTASADS_SCMTEST
+			scmTest(s_gameFrames);
+#endif
 			// headless screenshots (tools/dsshot.mjs): one per compass direction
 			// (shot0 at the marker frame, then turn, give streaming 60 frames,
 			// capture), a bird's eye view (shot4), then a teleport 150 m west to
@@ -884,6 +928,9 @@ void draw() {
 				        (unsigned long)(pm.texVram >> 10), (unsigned long)ps.updateUs, (unsigned long)ps.taskUs, (unsigned long)ps.physUs,
 				        (unsigned long)ps.drawUs, (unsigned long)ps.poseUs, (unsigned long)ps.posePeakUs,
 				        (unsigned long)(ps.poseCount ? ps.poseTotalUs / ps.poseCount : 0), ps.wanted);
+				char sb[160];
+				scm_host::statsLine(sb, sizeof sb);
+				fprintf(f, "%s\n", sb);
 			};
 #if defined(GTASADS_SCREENSHOTTEST) || defined(GTASADS_COLTEST) || defined(GTASADS_VEHTEST) || \
     defined(GTASADS_PEDTEST) || defined(GTASADS_WORLDTEST)
