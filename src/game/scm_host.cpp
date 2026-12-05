@@ -32,6 +32,7 @@ static constexpr int MAX_SCRIPT_PEDS = 16;
 static constexpr int MAX_SCRIPT_OBJECTS = 16;
 static constexpr int MAX_SCRIPT_PICKUPS = 16;
 static constexpr int MAX_SCRIPT_SPHERES = 8;
+static constexpr int MAX_SCRIPT_CARGENS = 64;
 static constexpr int MAX_SCRIPT_BLIPS = 14; // radar slots 0..13 (slot 15 = missions.cpp)
 static constexpr int MAX_STATS = 256;
 
@@ -55,7 +56,15 @@ struct ScriptPed {
 struct ScriptObj {
 	bool used;
 	int modelId;
-	float x, y, z;
+	float x, y, z, heading;
+};
+
+struct ScriptCarGen {
+	bool used;
+	bool active;
+	int16_t modelId;
+	int8_t spawnedVeh;
+	float x, y, z, heading;
 };
 
 struct ScriptPickup {
@@ -76,6 +85,7 @@ static ScriptPed s_peds[MAX_SCRIPT_PEDS];
 static ScriptObj s_objs[MAX_SCRIPT_OBJECTS];
 static ScriptPickup s_pickups[MAX_SCRIPT_PICKUPS];
 static ScriptSphere s_spheres[MAX_SCRIPT_SPHERES];
+static ScriptCarGen s_carGens[MAX_SCRIPT_CARGENS];
 static BlipSlot s_blips[MAX_SCRIPT_BLIPS];
 static int32_t s_intStats[MAX_STATS];
 static float s_floatStats[MAX_STATS];
@@ -338,7 +348,7 @@ public:
 	int createObject(int modelId, float x, float y, float z) override {
 		for (int i = 0; i < MAX_SCRIPT_OBJECTS; i++) {
 			if (s_objs[i].used) continue;
-			s_objs[i] = { true, modelId, x, y, z };
+			s_objs[i] = { true, modelId, x, y, z, 0.0f };
 			return i + 1;
 		}
 		return 0;
@@ -357,6 +367,32 @@ public:
 	void setObjectPos(int handle, float x, float y, float z) override {
 		if (doesObjectExist(handle)) {
 			s_objs[handle - 1].x = x; s_objs[handle - 1].y = y; s_objs[handle - 1].z = z;
+		}
+	}
+	float getObjectHeading(int handle) override {
+		return doesObjectExist(handle) ? s_objs[handle - 1].heading : 0.0f;
+	}
+	void setObjectHeading(int handle, float deg) override {
+		if (doesObjectExist(handle)) s_objs[handle - 1].heading = deg;
+	}
+	int createCarGenerator(float x, float y, float z, float heading, int modelId, int prim, int sec) override {
+		(void)prim; (void)sec;
+		for (int i = 0; i < MAX_SCRIPT_CARGENS; i++) {
+			if (s_carGens[i].used) continue;
+			s_carGens[i] = { true, false, (int16_t)modelId, -1, x, y, z, heading };
+			return i + 1;
+		}
+		return 0;
+	}
+	void switchCarGenerator(int handle, int amount) override {
+		if (handle >= 1 && handle <= MAX_SCRIPT_CARGENS && s_carGens[handle - 1].used)
+			s_carGens[handle - 1].active = amount != 0;
+	}
+	void onMissionCleanup() override {
+		for (int i = 0; i < MAX_SCRIPT_SPHERES; i++) s_spheres[i].used = false;
+		for (int i = 0; i < MAX_SCRIPT_PEDS; i++) s_peds[i].used = false;
+		for (int i = 0; i < MAX_SCRIPT_CARS; i++) {
+			if (s_cars[i] >= 0) s_cars[i] = -1; // release script ownership (cars remain in world naturally)
 		}
 	}
 	int createPickup(int modelId, int type, float x, float y, float z, int ammo) override {
@@ -505,6 +541,7 @@ bool init() {
 	memset(s_objs, 0, sizeof s_objs);
 	memset(s_pickups, 0, sizeof s_pickups);
 	memset(s_spheres, 0, sizeof s_spheres);
+	memset(s_carGens, 0, sizeof s_carGens);
 	memset(s_blips, 0, sizeof s_blips);
 	memset(s_intStats, 0, sizeof s_intStats);
 	memset(s_floatStats, 0, sizeof s_floatStats);
@@ -523,6 +560,14 @@ bool init() {
 		hud::log("scm: main.scm unavailable");
 	}
 	return ok;
+}
+
+bool startCampaign() {
+	if (!s_vm.ready()) return false;
+	s_vm.stopAllThreads();
+	const int tid = s_vm.startThread(s_vm.header().mainEntry, 0, "main", false);
+	if (tid >= 0) hud::log("scm: MAIN campaign started");
+	return tid >= 0;
 }
 
 void shutdown() {
@@ -573,6 +618,20 @@ void update() {
 			else {
 				const int wep = pickupModelToWeapon(pk.modelId);
 				if (wep > 0) player::giveWeapon(wep, pk.ammo > 0 ? pk.ammo : 30);
+			}
+		}
+	}
+
+	// Spawn active parked cars from SCM car generators when CJ approaches within 38 m
+	if (world::area() == 0 && (vb & 31) == 0 && veh::count() < veh::MAX - 2) {
+		for (ScriptCarGen& cg : s_carGens) {
+			if (!cg.used || !cg.active || cg.spawnedVeh >= 0) continue;
+			const float dx = player::g.x - cg.x, dy = player::g.y - cg.y;
+			if (dx * dx + dy * dy > 38.0f * 38.0f || dx * dx + dy * dy < 6.0f * 6.0f) continue;
+			const int idx = cg.modelId > 0 ? vehdata::findModel(cg.modelId) : -1;
+			if (idx >= 0) {
+				const int vid = veh::spawn(idx, cg.x, cg.y, cg.z + 0.5f, cg.heading * DEG_TO_RAD);
+				if (vid >= 0) { cg.spawnedVeh = (int8_t)vid; break; }
 			}
 		}
 	}

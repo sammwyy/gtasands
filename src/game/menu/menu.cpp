@@ -21,6 +21,7 @@
 #include "mem/mem.h"
 #include "platform/fs.h"
 #include "platform/input.h"
+#include "platform/save.h"
 #include "game/sfx.h"
 #include "hud/hud.h"
 #include "platform/timing.h"
@@ -162,7 +163,8 @@ void CMenuManager::initialise() {
 	m_nCurrentScreenItem = 0;
 	m_bMenuActive = true;
 	m_bMainMenuSwitch = true;
-	for (auto& s : m_Slots) s = eSlotState::SLOT_FREE;
+	for (int i = 0; i < 8; i++)
+		m_Slots[i] = save::slotFilled(i + 1) ? eSlotState::SLOT_FILLED : eSlotState::SLOT_FREE;
 	sfx::init();
 	loadAllTextures();
 	font::init();
@@ -460,13 +462,27 @@ void CMenuManager::processMenuOptions(int8_t lr, bool& cancel, bool accept) {
 		m_bMenuActive = false;
 		return;
 	case MENU_ACTION_SAVE_SLOT:
-	case MENU_ACTION_SAVE_GAME:
-		m_SelectedSlot = m_nCurrentScreenItem - 1;
-		if (!m_bMainMenuSwitch && missions::saveNow()) {
-			sfx::select_();
-			m_bMenuActive = false;
+	case MENU_ACTION_SAVE_GAME: {
+		const int slot = m_nCurrentScreenItem;
+		m_SelectedSlot = slot - 1;
+		if (slot >= 1 && slot <= save::MAX_SLOTS) {
+			if (m_nCurrentScreen == SCREEN_LOAD_GAME || m_nCurrentScreen == SCREEN_LOAD_FIRST_SAVE) {
+				if (missions::loadSlot(slot)) {
+					sfx::select_();
+					m_bMenuActive = false;
+					if (m_bMainMenuSwitch) startNewGame();
+				} else {
+					sfx::error();
+				}
+			} else if (!m_bMainMenuSwitch && missions::saveSlot(slot)) {
+				m_Slots[slot - 1] = eSlotState::SLOT_FILLED;
+				sfx::select_();
+				chud::showBanner(chud::BANNER_MISSION_PASSED, "GAME SAVED", nullptr, 0, 0, 120);
+				m_bMenuActive = false;
+			}
 		}
 		return;
+	}
 	case MENU_ACTION_QUIT: m_WantsQuit = true; return;
 	case MENU_ACTION_MENU_CLOSE:
 	case MENU_ACTION_PAUSE:
@@ -821,7 +837,11 @@ void CMenuManager::drawDsMenus() {
 		}
 		default: break;
 		}
-		if (slot && m_Slots[i - 1] == eSlotState::SLOT_FREE) value = (const GxtChar*)"-";
+		static char s_slotBuf[40];
+		if (slot) {
+			if (m_Slots[i - 1] == eSlotState::SLOT_FREE) value = (const GxtChar*)"-";
+			else if (save::slotSummary(i, s_slotBuf, sizeof s_slotBuf)) value = (const GxtChar*)s_slotBuf;
+		}
 		if (value) {
 			font::setFontStyle(FONT_SUBTITLES);
 			font::setScale(1.05f, 1.75f);

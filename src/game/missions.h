@@ -16,5 +16,7 @@ bool pointAllowed(float x, float y);
 bool busy();
 void drawFade();
 bool saveNow();
+bool saveSlot(int slot);
+bool loadSlot(int slot);
 
 }

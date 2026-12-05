@@ -12,6 +12,7 @@
 #include "game/menu/menu.h"
 #include "game/missions.h"
 #include "game/player.h"
+#include "game/scm_host.h"
 #include "game/sfx.h"
 #include "game/streaming.h"
 #include "platform/input.h"
@@ -462,12 +463,14 @@ void draw() {
 	s_namesShown = shown;
 
 	if (statsDirty) s_missionBox.valid = false;
+	const char* scmLine = scm_host::activeText();
+	const char* instrStr = scmLine ? scmLine : missions::instruction();
 	sig = mix(missions::completed() * 4 + missions::objective(),
-	          (u32)(uintptr_t)missions::instruction());
+	          (u32)(uintptr_t)instrStr ^ (scmLine ? (u32)scmLine[0] * 131u : 0u));
 	const bool missionDirty = dirty(s_missionBox, sig);
 	if (missionDirty) {
 		const GxtChar* title = (const GxtChar*)missions::title();
-		const GxtChar* instruction = (const GxtChar*)missions::instruction();
+		const GxtChar* instruction = (const GxtChar*)instrStr;
 		float titleScale = 0.58f, instructionScale = 0.52f;
 		const float titleWidth = hudfont::rwidth(hudfont::STYLE_GOTHIC, title, titleScale);
 		const float instructionWidth = hudfont::rwidth(hudfont::STYLE_GOTHIC, instruction, instructionScale);

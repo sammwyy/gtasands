@@ -360,15 +360,13 @@ Simulation is fixed-step 60 Hz (one `updateMove` per elapsed vblank, max 4).
   NPC companions, enemy pursuit, scripted cutscenes/animation, voice lines, respect
   and all later missions remain unported; the route is **not** full mission parity.
   `QUICKTEST=1` keeps the existing Grove spawn for performance test compatibility.
-- `sd:/gtasads_missions.dat` (or `fat:`) stores a 64-byte version-3 CRC32-checksummed
-  snapshot (0..2 completed scripts, cash, player position/heading/area, clock,
-  health/armour, equipped weapon/ammo) with backwards-compatible v2 reading. The wire
-  layout, CRC32 and SD/FAT access belong to `platform/nds/platform/save.cpp`; gameplay
-  sees only `save::Progress` and `save::ReadStatus`, and the pause menu's Save action
-  writes it directly via `missions::saveNow()`. Invalid saves reset progression.
-  Active missions restart from their trigger after reboot; interior stack, full weapon
-  slots, SCM globals and script-created entrances are not yet saved.
-  `CHTS > WORLD` still overrides access for the current session only.
+- `sd:/gtasads_missions.dat` (autosave slot 0) and `sd:/gtasads_slot1.dat`..`gtasads_slot8.dat`
+  (pause-menu slots 1..8) store a CRC32-checksummed version-4 snapshot (mission progress,
+  cash, player position/heading/area, clock, health/armour, wanted level, all 13 weapon
+  slots + equipped slot, and up to 64 non-zero SCM global variable deltas) with
+  backwards-compatible v2 and v3 reading. The wire layout, CRC32 and SD/FAT access belong
+  to `platform/nds/platform/save.cpp`; pause-menu Save and Load screens call
+  `missions::saveSlot(slot)` / `missions::loadSlot(slot)` directly.
 
 ## 6aa. In-game cinematics (`game/cutscene.*`)
 

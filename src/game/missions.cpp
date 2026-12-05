@@ -9,6 +9,7 @@
 #include "game/hud/chud.h"
 #include "game/hud/radar.h"
 #include "game/player.h"
+#include "game/scm_host.h"
 #include "game/sfx.h"
 #include "game/vehicle.h"
 #include "game/vehicledata.h"
@@ -34,7 +35,7 @@ static const cutscene::Shot FUNERAL[] = {
 	{ { 967.0f, -1114.0f, 25.5f }, { 971.0f, -1108.0f, 23.0f }, 60, "GET ON THE BIKE" }
 };
 
-static bool save() {
+static bool saveToSlot(int slot) {
 	save::Progress p{};
 	p.missionsPassed = s_passed;
 	p.money = player::g.money;
@@ -45,14 +46,60 @@ static bool save() {
 	p.clockDay = (uint8_t)player::g_clockDay; p.clockMonth = (uint8_t)player::g_clockMonth;
 	p.health = (uint16_t)(player::g.health > 0.0f ? player::g.health : 100.0f);
 	p.armour = (uint16_t)(player::g.armour > 0.0f ? player::g.armour : 0.0f);
-	p.weaponType = (int16_t)player::g.weaponType;
-	p.weaponAmmo = (int16_t)player::g.weapon.total;
-	const bool ok = save::write(p);
-	if (!ok) hud::log("missions: save write failed; progress in RAM");
+	p.wantedLevel = (uint8_t)player::g.wantedLevel;
+	player::exportWeapons(p.weaponType, p.weaponAmmo, p.equippedSlot);
+	// Snapshot non-zero SCM globals (prioritize $ONMISSION 0x0664, then scan all globals)
+	const scm::Vm& vm = scm_host::vm();
+	if (vm.globalSpace() && vm.globalSpaceSize() >= 4) {
+		const uint32_t maxOff = vm.globalSpaceSize() > 65532u ? 65532u : vm.globalSpaceSize();
+		if (0x0664u + 4 <= maxOff && vm.globalInt(0x0664) != 0)
+			p.globals[p.numGlobals++] = { 0x0664, vm.globalInt(0x0664) };
+		for (uint32_t off = 0; off + 4 <= maxOff && p.numGlobals < save::MAX_SAVED_GLOBALS; off += 4) {
+			if (off == 0x0664u) continue;
+			const int32_t v = vm.globalInt(off);
+			if (v != 0) p.globals[p.numGlobals++] = { (uint16_t)off, v };
+		}
+	}
+	const bool ok = save::write(p, slot);
+	if (!ok) hud::log("missions: save slot %d failed", slot);
 	return ok;
 }
 
-bool saveNow() { return save(); }
+static void applyLoaded(const save::Progress& progress, bool applyPos) {
+	s_passed = progress.missionsPassed;
+	player::g.money = progress.money;
+	if (applyPos && progress.hasState) {
+		world::setArea(progress.area);
+		player::teleport(progress.x, progress.y, progress.z, progress.heading);
+		player::setClock(progress.clockH, progress.clockM);
+		player::g_clockDay = progress.clockDay;
+		player::g_clockMonth = progress.clockMonth;
+		player::g.health = (float)progress.health;
+		player::g.armour = (float)progress.armour;
+		player::setWantedLevel(progress.wantedLevel);
+		player::importWeapons(progress.weaponType, progress.weaponAmmo, progress.equippedSlot);
+	}
+	if (progress.numGlobals && scm_host::ready()) {
+		scm::Vm& vm = scm_host::vm();
+		for (uint16_t i = 0; i < progress.numGlobals; i++)
+			vm.setGlobalInt(progress.globals[i].offset, progress.globals[i].value);
+	}
+}
+
+static bool save() { return saveToSlot(0); }
+static void target();
+bool saveNow() { return saveToSlot(0); }
+bool saveSlot(int slot) { return saveToSlot(slot); }
+bool loadSlot(int slot) {
+	save::Progress p{};
+	if (save::read(p, slot) != save::ReadStatus::OK) return false;
+	applyLoaded(p, true);
+	s_newGame = false;
+	s_active = s_warping = s_failed = false;
+	target();
+	hud::log("missions: loaded slot %d ($%ld)", slot, (long)p.money);
+	return true;
+}
 
 static void celebratePassed(const char* sub, int cash, int respect) {
 	if (cash > 0) player::g.money += cash;
@@ -64,6 +111,10 @@ static void celebratePassed(const char* sub, int cash, int respect) {
 static void target() {
 	if (!s_ready || s_failed || s_warping || s_passed == 2) {
 		radar::clearBlip(BLIP);
+#ifndef GTASADS_QUICKTEST
+		if (s_ready && s_passed >= 2 && scm_host::ready() && scm_host::vm().stats().activeThreads == 0)
+			scm_host::startCampaign();
+#endif
 		return;
 	}
 	if (!s_active) {
@@ -91,20 +142,10 @@ void init() {
 	save::Progress progress{};
 	const save::ReadStatus status = save::read(progress);
 	if (status == save::ReadStatus::OK) {
-		s_passed = progress.missionsPassed;
-		player::g.money = progress.money;
-#ifndef GTASADS_QUICKTEST
-		if (progress.hasState) {
-			world::setArea(progress.area);
-			player::teleport(progress.x, progress.y, progress.z, progress.heading);
-			player::setClock(progress.clockH, progress.clockM);
-			player::g_clockDay = progress.clockDay;
-			player::g_clockMonth = progress.clockMonth;
-			player::g.health = (float)progress.health;
-			player::g.armour = (float)progress.armour;
-			if (progress.weaponType > 0 && progress.weaponAmmo > 0)
-				player::giveWeapon(progress.weaponType, progress.weaponAmmo);
-		}
+#ifdef GTASADS_QUICKTEST
+		applyLoaded(progress, false);
+#else
+		applyLoaded(progress, true);
 #endif
 	} else {
 		if (status == save::ReadStatus::INVALID)

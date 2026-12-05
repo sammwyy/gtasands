@@ -159,6 +159,8 @@ void debugSetView(float yaw, float pitch);   // headless tests: face + camera he
 // and is selected. Melee has no ammo count.
 void giveWeapon(int type, int ammo);
 void cycleWeapon(int dir = 1);     // switches to next (+1) or previous (-1) owned weapon slot
+void exportWeapons(int16_t types[13], int16_t ammo[13], uint8_t& equippedSlot);
+void importWeapons(const int16_t types[13], const int16_t ammo[13], uint8_t equippedSlot);
 
 // Debug quick actions (hud/debugui GAME tab).
 void clearWeapons();               // back to fists only

@@ -11,6 +11,7 @@
 namespace scm_host {
 
 bool init();       // loading job: opens game:/data/script/main.scm + script.img
+bool startCampaign(); // starts real MAIN thread from main.scm
 void shutdown();
 void update();     // once per in-game frame (VM + pickup collection + blip sync)
 void drawWorldEffects(float originX, float originY, float originZ); // pickups + red mission spheres

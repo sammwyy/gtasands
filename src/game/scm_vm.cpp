@@ -958,9 +958,16 @@ int Vm::stepThread(Thread& t) {
 		}
 		return 0;
 	}
+	case 0x00D7: { // LAUNCH_MISSION label (starts background thread with no varargs)
+		collectParams(t, 1);
+		const uint32_t target = m_params[0].i >= 0 ? (uint32_t)m_params[0].i : t.baseIp + (uint32_t)(-m_params[0].i);
+		startThread(target, 0, "thread", false);
+		return 0;
+	}
 	case 0x00D8: // MISSION_HAS_FINISHED
 		if (m_hasMissionFlag) setGlobalInt(m_missionFlagOff, 0);
 		m_missionRunning = false;
+		if (m_host) m_host->onMissionCleanup();
 		return 0;
 	case 0x0111: // SET_DEATHARREST_STATE bool
 		collectParams(t, 1);
@@ -1038,6 +1045,7 @@ int Vm::stepThread(Thread& t) {
 
 	// --- Assignment & Casting -----------------------------------------------
 	case 0x0004: case 0x0006: // SET_VAR_INT / SET_LVAR_INT
+	case 0x04AE: case 0x04AF: // SET_VAR_INT_TO_CONSTANT / SET_LVAR_INT_TO_CONSTANT
 	case 0x0084: case 0x0085: case 0x008A: case 0x008B: { // SET_*_INT_TO_*_INT
 		Param* dst = varPtr(t, 4);
 		collectParams(t, 1);
@@ -1168,6 +1176,7 @@ int Vm::stepThread(Thread& t) {
 		updateCompareFlag(t, m_params[0].f >= m_params[1].f);
 		return 0;
 	case 0x0038: case 0x0039: case 0x003A: case 0x003B: case 0x003C: // IS_INT_*_EQUAL_*
+	case 0x04A3: case 0x04A4: // IS_INT_VAR/LVAR_EQUAL_TO_CONSTANT
 		collectParams(t, 2);
 		updateCompareFlag(t, m_params[0].i == m_params[1].i);
 		return 0;
@@ -1638,12 +1647,90 @@ int Vm::stepThread(Thread& t) {
 		return 0;
 
 	// --- Objects, Pickups, Spheres, Stats & World Queries -------------------
-	case 0x0107: { // CREATE_OBJECT model x y z -> handle
+	case 0x0107: // CREATE_OBJECT model x y z -> handle
+	case 0x029B: { // CREATE_OBJECT_NO_OFFSET model x y z -> handle
 		collectParams(t, 4);
 		const int h = m_host ? m_host->createObject(m_params[0].i, m_params[1].f, m_params[2].f, m_params[3].f) : 0;
 		storeGlobalOrLocalInt(h);
 		return 0;
 	}
+	case 0x0176: // GET_OBJECT_HEADING handle -> deg
+		collectParams(t, 1);
+		storeGlobalOrLocalFloat(m_host ? m_host->getObjectHeading(m_params[0].i) : 0.0f);
+		return 0;
+	case 0x0177: // SET_OBJECT_HEADING handle deg
+		collectParams(t, 2);
+		if (m_host) m_host->setObjectHeading(m_params[0].i, m_params[1].f);
+		return 0;
+	case 0x014B: { // CREATE_CAR_GENERATOR x y z h model prim sec force alarm lock minD maxD -> handle
+		collectParams(t, 12);
+		const int h = m_host ? m_host->createCarGenerator(m_params[0].f, m_params[1].f, m_params[2].f,
+		                                                  m_params[3].f, m_params[4].i, m_params[5].i, m_params[6].i) : 0;
+		storeGlobalOrLocalInt(h);
+		return 0;
+	}
+	case 0x09E2: { // CREATE_CAR_GENERATOR_WITH_PLATE x y z h model prim sec force alarm lock minD maxD "plate" -> handle
+		collectParams(t, 12);
+		char plate[16];
+		readTextLabel(t, plate, sizeof plate);
+		const int h = m_host ? m_host->createCarGenerator(m_params[0].f, m_params[1].f, m_params[2].f,
+		                                                  m_params[3].f, m_params[4].i, m_params[5].i, m_params[6].i) : 0;
+		storeGlobalOrLocalInt(h);
+		return 0;
+	}
+	case 0x014C: // SWITCH_CAR_GENERATOR handle amount
+		collectParams(t, 2);
+		if (m_host) m_host->switchCarGenerator(m_params[0].i, m_params[1].i);
+		return 0;
+	case 0x0615: // OPEN_SEQUENCE_TASK -> handle
+		storeGlobalOrLocalInt(1);
+		return 0;
+	case 0x0616: // CLOSE_SEQUENCE_TASK handle
+	case 0x061B: // CLEAR_SEQUENCE_TASK handle
+		collectParams(t, 1);
+		return 0;
+	case 0x0618: // PERFORM_SEQUENCE_TASK char seq
+		collectParams(t, 2);
+		return 0;
+	case 0x062E: // GET_SCRIPT_TASK_STATUS char task -> status (7 = finished)
+		collectParams(t, 2);
+		storeGlobalOrLocalInt(7);
+		return 0;
+	case 0x03CF: // LOAD_MISSION_AUDIO slot audioId
+		collectParams(t, 2);
+		return 0;
+	case 0x03D0: // HAS_MISSION_AUDIO_LOADED slot
+	case 0x03D2: // HAS_MISSION_AUDIO_FINISHED slot
+		collectParams(t, 1);
+		updateCompareFlag(t, true);
+		return 0;
+	case 0x03D1: // PLAY_MISSION_AUDIO slot
+	case 0x040D: // CLEAR_MISSION_AUDIO slot
+		collectParams(t, 1);
+		return 0;
+	case 0x00BB: // PRINT "key" ms flag
+		{
+			char key[16];
+			readTextLabel(t, key, sizeof key);
+			collectParams(t, 2);
+			if (m_host) m_host->printText(key, m_params[0].i, 0);
+			return 0;
+		}
+	case 0x01E5: // PRINT_WITH_NUMBER_NOW "key" num ms flag
+		{
+			char key[16];
+			readTextLabel(t, key, sizeof key);
+			collectParams(t, 3);
+			if (m_host) m_host->printText(key, m_params[1].i, 0);
+			return 0;
+		}
+	case 0x04CE: // ADD_SHORT_RANGE_SPRITE_BLIP_FOR_COORD x y z sprite -> handle
+		{
+			collectParams(t, 4);
+			const int b = m_host ? m_host->addBlipForCoord(m_params[0].f, m_params[1].f, m_params[2].f, m_params[3].i) : 0;
+			storeGlobalOrLocalInt(b);
+			return 0;
+		}
 	case 0x0108: // DELETE_OBJECT handle
 		collectParams(t, 1);
 		if (m_host) m_host->deleteObject(m_params[0].i);
@@ -1951,6 +2038,7 @@ int Vm::stepThread(Thread& t) {
 				if (ok && !t.faulted) {
 					if (isCond) updateCompareFlag(t, defTrue);
 					m_stats.stubbedOpcodes++;
+					if (m_host) m_host->onStubbedOpcode(op);
 					return 0;
 				}
 			}

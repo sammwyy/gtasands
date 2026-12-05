@@ -818,40 +818,43 @@ static void swimSaveTest(int f) {
 
 #if defined(GTASADS_DEBUG) && defined(GTASADS_SCMTEST)
 static void scmTest(int f) {
+	if (f == 1) cutscene::stop();
 	if (f != 130) return;
 	FILE* out = fopen("fat:/gtasads_scmtest.txt", "w");
 	if (!out) return;
 	scm::Vm& vm = scm_host::vm();
-	char sb[160];
+	char sb[192];
 	scm_host::statsLine(sb, sizeof sb);
 	fprintf(out, "init: %s globalBytes=%lu introOff=%lu\n",
 	        sb, (unsigned long)vm.header().globalBytes, (unsigned long)vm.missionOffset(2));
-	// Step real GTA SA mission 2 (INTRO) through the 32 KB paged cache on ARM9
+	// 1. Start real MAIN campaign thread and run 20 ticks on ARM9!
+	const bool startedMain = scm_host::startCampaign();
+	for (int i = 0; i < 20; i++) vm.update(33, 256);
+	scm_host::statsLine(sb, sizeof sb);
+	fprintf(out, "main: started=%d %s\n", startedMain ? 1 : 0, sb);
+	// 2. Step real GTA SA mission 2 (INTRO) through the paged cache on ARM9
 	vm.stopAllThreads();
 	const int tid = vm.startMission(2);
-	vm.update(16, 64);
+	for (int i = 0; i < 6; i++) vm.update(33, 256);
 	scm_host::statsLine(sb, sizeof sb);
 	fprintf(out, "intro: tid=%d name=%s onMission=%ld %s\n",
 	        tid, tid >= 0 && vm.thread(tid) ? vm.thread(tid)->name : "?",
 	        (long)vm.globalInt(0x0664), sb);
+	// 3. Test Save/Load v4 multi-slot (slot 3) with all 13 weapons + SCM globals delta!
+	player::giveAllWeapons();
+	player::g.money = 77777;
+	player::setClock(19, 30);
+	const bool saved3 = missions::saveSlot(3);
+	player::clearWeapons();
+	player::g.money = 0;
+	vm.setGlobalInt(0x0664, 0);
+	const bool loaded3 = missions::loadSlot(3);
+	char sum[48] = {};
+	save::slotSummary(3, sum, sizeof sum);
+	fprintf(out, "saveV4: saved=%d loaded=%d money=%d clock=%u:%02u wep=%d onMission=%ld summary='%s' heapok=%d\n",
+	        saved3 ? 1 : 0, loaded3 ? 1 : 0, player::g.money, player::g_clockH, player::g_clockM,
+	        player::g.weaponType, (long)vm.globalInt(0x0664), sum, (int)mem::check());
 	vm.stopAllThreads();
-	// Run a compact compiled mission script that updates clock (07:45), awards $250, and finishes
-	static const uint8_t k_script[] = {
-		0xA4, 0x03, 0x09, 'D','S','T','E','S','T',0,0, // SCRIPT_NAME "DSTEST"
-		0xC0, 0x00, 0x04, 7, 0x04, 45,                 // SET_TIME_OF_DAY 7 45
-		0x09, 0x01, 0x04, 0, 0x05, 0xFA, 0x00,         // ADD_SCORE 0 250
-		0x4E, 0x00                                     // TERMINATE_THIS_SCRIPT
-	};
-	const int moneyBefore = player::g.money;
-	scm::Vm tmp;
-	tmp.setHost(&scm_host::host());
-	const bool bufOk = tmp.openBuffer(k_script, sizeof k_script, 256, false);
-	if (bufOk && tmp.startThread(0, 0, "dstest") >= 0) tmp.update(16, 64);
-	const uint32_t scriptOps = tmp.stats().commandsExecuted;
-	tmp.shutdown();
-	fprintf(out, "script: ok=%d ops=%lu money=%d->%d clock=%u:%02u heapok=%d\n",
-	        bufOk ? 1 : 0, (unsigned long)scriptOps,
-	        moneyBefore, player::g.money, player::g_clockH, player::g_clockM, (int)mem::check());
 	fclose(out);
 }
 #endif

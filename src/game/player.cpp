@@ -363,6 +363,23 @@ void giveAllWeapons() {
 	equip(2);   // equip Desert Eagle instead of leaving CJ on Parachute
 }
 
+void exportWeapons(int16_t types[13], int16_t ammo[13], uint8_t& equippedSlot) {
+	for (int i = 0; i < NUM_SLOTS && i < 13; i++) {
+		types[i] = (int16_t)s_slots[i].type;
+		ammo[i] = (int16_t)(s_slots[i].total > 30000 ? 30000 : s_slots[i].total);
+	}
+	equippedSlot = (uint8_t)s_slot;
+}
+
+void importWeapons(const int16_t types[13], const int16_t ammo[13], uint8_t equippedSlot) {
+	clearWeapons();
+	for (int i = 1; i < NUM_SLOTS && i < 13; i++) {
+		if (types[i] > 0) giveWeapon(types[i], ammo[i] > 0 ? ammo[i] : 1);
+	}
+	if (equippedSlot < NUM_SLOTS && (equippedSlot == 0 || s_slots[equippedSlot].type != WEAPON_UNARMED))
+		equip(equippedSlot);
+}
+
 int weaponTypeAt(int index) {
 	return (unsigned)index < sizeof k_weps / sizeof k_weps[0] ? k_weps[index].type : -1;
 }

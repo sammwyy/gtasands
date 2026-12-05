@@ -180,6 +180,13 @@ struct Host {
 	virtual bool doesObjectExist(int handle) { (void)handle; return false; }
 	virtual bool getObjectPos(int handle, float& x, float& y, float& z) { (void)handle; x = y = z = 0.0f; return false; }
 	virtual void setObjectPos(int handle, float x, float y, float z) { (void)handle; (void)x; (void)y; (void)z; }
+	virtual float getObjectHeading(int handle) { (void)handle; return 0.0f; }
+	virtual void setObjectHeading(int handle, float deg) { (void)handle; (void)deg; }
+	virtual int createCarGenerator(float x, float y, float z, float heading, int modelId, int prim, int sec) {
+		(void)x; (void)y; (void)z; (void)heading; (void)modelId; (void)prim; (void)sec; return 0;
+	}
+	virtual void switchCarGenerator(int handle, int amount) { (void)handle; (void)amount; }
+	virtual void onMissionCleanup() {}
 	virtual int createPickup(int modelId, int type, float x, float y, float z, int ammo) {
 		(void)modelId; (void)type; (void)x; (void)y; (void)z; (void)ammo; return 0;
 	}
@@ -233,6 +240,7 @@ struct Host {
 	virtual void* allocBytes(size_t bytes) { (void)bytes; return nullptr; }
 	virtual void freeBytes(void* p) { (void)p; }
 	virtual void log(const char* msg) { (void)msg; }
+	virtual void onStubbedOpcode(uint16_t op) { (void)op; }
 	virtual void onUnknownOpcode(uint16_t op, uint32_t ip, const char* threadName) {
 		(void)op; (void)ip; (void)threadName;
 	}
