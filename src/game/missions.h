@@ -15,5 +15,6 @@ bool entryAllowed(const char* name, float x, float y);
 bool pointAllowed(float x, float y);
 bool busy();
 void drawFade();
+bool saveNow();
 
 }

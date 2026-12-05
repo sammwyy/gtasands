@@ -29,8 +29,10 @@
 #include "game/pedmodel.h"
 #include "game/peds.h"
 #include "game/player.h"
+#include "game/missions.h"
 #include "game/scm_host.h"
 #include "game/world.h"
+#include "platform/save.h"
 #include "game/vehicle.h"
 #include "game/vehicledata.h"
 #include "game/vehiclemodel.h"
@@ -628,6 +630,43 @@ static void detailTest(int f) {
 }
 #endif
 
+#if defined(GTASADS_DEBUG) && defined(GTASADS_SWIMSAVETEST)
+static void swimSaveTest(int f) {
+	static FILE* out;
+	if (f == 1) cutscene::stop();
+	if (f == 130) {
+		out = fopen("fat:/gtasads_swimsavetest.txt", "w");
+		// 1. Test Save/Load v3 round-trip
+		player::g.money = 12345;
+		player::g.armour = 75.0f;
+		player::setClock(15, 42);
+		player::giveWeapon(player::WEAPON_PISTOL, 34);
+		const bool wrote = missions::saveNow();
+		save::Progress p{};
+		const save::ReadStatus st = save::read(p);
+		if (out) {
+			fprintf(out, "save: wrote=%d read=%d hasState=%d pos=%.2f,%.2f,%.2f clock=%u:%02u hp=%u arm=%u wep=%d/%d money=%ld\n",
+			        wrote ? 1 : 0, (int)st, p.hasState ? 1 : 0, p.x, p.y, p.z,
+			        p.clockH, p.clockM, p.health, p.armour, p.weaponType, p.weaponAmmo, (long)p.money);
+		}
+		// 2. Teleport CJ into the ocean off Santa Maria Beach (500, -2100, water z=0) to test swimming!
+		player::teleport(500.0f, -2100.0f, -2.0f, 0.0f);
+		player::debugSetView(0.0f, 0.35f);
+	}
+	if (f == 180) input::debugHold(KEY_UP);
+	if (f == 195 || f == 225) {
+		if (out)
+			fprintf(out, "swim f=%d pos=%.2f,%.2f,%.2f anim=%s spd=%.2f breath=%.1f heapok=%d\n",
+			        f, player::g.x, player::g.y, player::g.z, cj::animName(),
+			        player::g.speed, player::g.breath, (int)mem::check());
+	}
+	if (f == 230) {
+		input::debugHold(0);
+		if (out) { fclose(out); out = nullptr; }
+	}
+}
+#endif
+
 #if defined(GTASADS_DEBUG) && defined(GTASADS_SCMTEST)
 static void scmTest(int f) {
 	if (f != 130) return;
@@ -871,6 +910,9 @@ void draw() {
 #endif
 #ifdef GTASADS_SCMTEST
 			scmTest(s_gameFrames);
+#endif
+#ifdef GTASADS_SWIMSAVETEST
+			swimSaveTest(s_gameFrames);
 #endif
 			// headless screenshots (tools/dsshot.mjs): one per compass direction
 			// (shot0 at the marker frame, then turn, give streaming 60 frames,

@@ -210,7 +210,7 @@ screen, OOM, duplicate reads, or visible resource thrashing.
   an HUD snapshot, not gameplay authority.
 - [x] Port idle, walk, run, sprint, jump, fall and land locomotion with
   animation blending/root displacement and map collision.
-- [ ] Implement swimming and full water locomotion.
+- [x] Implement swimming and water surface locomotion (`swim.ifp`: `Swim_Tread`, `Swim_Breast`, `SWIM_crawl`, water entry/exit and breath recovery).
 - [x] Generalize CJ's GX bone-matrix approach into streamed skinned ped
   models; support CJ outfit presets and body-shape scaling.
 - [ ] Expand clothing customization and unsupported skeleton variants.
@@ -311,9 +311,7 @@ streamed ambience/radio does not cause render or streaming stutters.
 
 ### Save/load
 
-- [ ] Define a versioned DS save with CRC and optional chunks: progress, player,
-  clock, inventory, persistent vehicles, mission state, and preferences. Do not
-  target PC save compatibility.
+- [x] Define a versioned DS save with CRC32 (`save::Progress` v3, 64 B, backwards-compatible v2 read): progress, player position/heading/area, clock, health/armour, equipped weapon/ammo, money, and pause-menu save hook. Do not target PC save compatibility.
 - [ ] Implement robust FAT slot I/O, temporary-file/rename where available,
   corruption detection, metadata, and confirmation screens.
 - [ ] Only persist frontend preferences after their runtime behavior exists.

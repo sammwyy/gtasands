@@ -4,10 +4,16 @@
 
 namespace save {
 
-// Logical progress record; each backend owns its persistence format and path.
+// Logical progress + player state snapshot; each backend owns its wire codec and path.
 struct Progress {
 	uint8_t missionsPassed;
 	int32_t money;
+	bool hasState;
+	float x, y, z, heading;
+	uint8_t area;
+	uint8_t clockH, clockM, clockDay, clockMonth;
+	uint16_t health, armour;
+	int16_t weaponType, weaponAmmo;
 };
 
 enum class ReadStatus { MISSING, INVALID, OK };

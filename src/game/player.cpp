@@ -162,7 +162,7 @@ static const pedmove::PoseApi k_cjPose = { cj::pose, cj::clipPhase, cj::clipEnde
 
 // ACT_BEHIT: CTaskSimpleBeHit, ACT_DOWN / ACT_GETUP: CTaskComplexFallAndGetUp,
 // ACT_DEAD: CTaskComplexDie (held until the WASTED respawn)
-enum Action { ACT_NONE, ACT_LAUNCH, ACT_GLIDE, ACT_LAND, ACT_PUNCH, ACT_BEHIT, ACT_DOWN, ACT_GETUP, ACT_DEAD };
+enum Action { ACT_NONE, ACT_LAUNCH, ACT_GLIDE, ACT_LAND, ACT_PUNCH, ACT_BEHIT, ACT_DOWN, ACT_GETUP, ACT_DEAD, ACT_SWIM };
 static Action s_action;
 static int s_combo;
 static float s_jumpVX, s_jumpVY, s_jumpVZ;
@@ -364,8 +364,29 @@ void refillSprint() {
 	g.sprint = 100.0f;
 }
 
+static void poseOne(const char* name, bool loop, bool extract, bool restart);
+
+static void enterSwim(float wz) {
+	if (s_action == ACT_SWIM) return;
+	s_action = ACT_SWIM;
+	s_jumpVX = s_jumpVY = s_jumpVZ = 0.0f;
+	s_stepVX = s_stepVY = 0.0f;
+	g.z = wz - 1.25f;
+	cj::setVehicleBlock("swim");
+	poseOne("Swim_Tread", true, false, true);
+}
+
+static void exitSwim() {
+	if (s_action != ACT_SWIM) return;
+	s_action = ACT_NONE;
+	cj::setVehicleBlock(nullptr);
+	pedmove::reset(s_move);
+	poseOne(cj::motion().idle, true, false, true);
+}
+
 void respawn() {
 	if (s_carTask != CT_NONE) endCarTask(false);
+	if (s_action == ACT_SWIM) exitSwim();
 	s_teleportWait = 0;
 	g.x = SPAWN_X; g.y = SPAWN_Y; g.z = SPAWN_Z;
 	g.heading = 0.0f;
@@ -376,10 +397,9 @@ void respawn() {
 	placeOnGround();
 }
 
-static void poseOne(const char* name, bool loop, bool extract, bool restart);
-
 void teleport(float x, float y, float z, float heading) {
 	if (s_carTask != CT_NONE) endCarTask(false);
+	if (s_action == ACT_SWIM) exitSwim();
 	g.x = x; g.y = y; g.z = z;
 	g.heading = s_camYaw = wrap(heading);
 	s_action = ACT_NONE;
@@ -814,6 +834,31 @@ static void updateMove() {
 
 	const bool hasMoveInput = pd.walkLR || pd.walkUD;
 
+	if (s_action == ACT_SWIM) {
+		g.breath = fminf(g.maxBreath, g.breath + 18.0f * DT);
+		s_footPhase = -1.0f;
+		if (hasMoveInput) {
+			const float ix = (float)pd.walkLR, iy = (float)pd.walkUD;
+			const float wish = wrap(s_camYaw + trig::atan2(-ix, iy));
+			pedmove::turn(g.heading, wish, DT, false);
+			const bool fast = pd.sprint;
+			const float spd = fast ? 4.8f : 2.8f;
+			float s, c;
+			trig::sincos(g.heading, s, c);
+			g.x -= s * spd * DT;
+			g.y += c * spd * DT;
+			g.speed = spd;
+			poseOne(fast ? "SWIM_crawl" : "Swim_Breast", true, false, false);
+		} else {
+			g.speed = 0.0f;
+			poseOne("Swim_Tread", true, false, false);
+		}
+		cj::advance(1);
+		if (FrontEndMenuManager.m_cameraFollowDpad && !looking && camFollows(pd.walkUD, hasMoveInput))
+			followCam(g.heading);
+		return;
+	}
+
 	// PlayerControlZelda: stick -> move blend + aiming rotation. Aiming owns
 	// the ped (no blend). During a jump/punch PlayerControlZelda does not run
 	// at all: the move blend is frozen (the landing picks its clip from it and
@@ -974,6 +1019,28 @@ static void collide() {
 		veh::pedHitSound(hit.id, g.x, g.y, g.z);
 	}
 	peds::pushPlayer(g.x, g.y, g.z, col::PED_RADIUS);
+	// Water surface buoyancy / swimming transition (CTaskSimpleSwim-lite)
+	if (world::area() == 0 && s_action != ACT_DEAD) {
+		float wz = 0.0f;
+		if (water::levelAt(g.x, g.y, wz)) {
+			if (s_action == ACT_SWIM) {
+				float z;
+				if (floorAt(g.z + 1.4f, g.z - 0.5f, z) && z >= wz - 1.0f) {
+					g.z = z;
+					exitSwim();
+					return;
+				}
+				g.z = wz - 1.25f;
+				return;
+			}
+			if (wz > g.z + 1.15f) {
+				enterSwim(wz);
+				return;
+			}
+		} else if (s_action == ACT_SWIM) {
+			exitSwim();
+		}
+	}
 	if (s_action == ACT_GLIDE) return;
 	float z;
 	if (floorAt(g.z + STEP_UP, g.z - SNAP_DOWN, z)) {
@@ -1127,6 +1194,26 @@ static void endCarTask(bool onFoot) {
 					col::Hit h;
 					const bool ground = col::groundAt(w[0], w[1], w[2] + 2.0f, w[2] - 8.0f, h);
 					if (ground && (!water::levelAt(w[0], w[1], wz) || h.z > wz)) { door[0] = sd[0]; door[1] = sd[1]; break; }
+				}
+			} else if (physics()) {
+				// Exit wall check: if driver side is blocked, try passenger side, then above roof
+				const vehmdl::Model* m = vehmdl::get(v->model);
+				auto blocked = [&](const float target[3]) {
+					const float aL[3] = { seat[0], seat[1], seat[2] + 0.35f };
+					const float bL[3] = { target[0], target[1], target[2] + 0.35f };
+					float aW[3], bW[3];
+					veh::toWorld(*v, aL, aW);
+					veh::toWorld(*v, bL, bW);
+					col::Hit h;
+					return col::castSegment(aW, bW, h);
+				};
+				if (blocked(door)) {
+					const float alt[3] = { -door[0], door[1], door[2] };
+					if (!blocked(alt)) {
+						door[0] = alt[0];
+					} else if (m) {
+						door[0] = seat[0]; door[1] = seat[1]; door[2] = m->bmax[2] + 0.35f;
+					}
 				}
 			}
 			placeAt(*v, door);

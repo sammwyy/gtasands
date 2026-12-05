@@ -31,10 +31,25 @@ static const cutscene::Shot FUNERAL[] = {
 	{ { 967.0f, -1114.0f, 25.5f }, { 971.0f, -1108.0f, 23.0f }, 60, "GET ON THE BIKE" }
 };
 
-static void save() {
-	if (!save::write({ s_passed, player::g.money }))
-		hud::log("missions: save write failed; progress in RAM");
+static bool save() {
+	save::Progress p{};
+	p.missionsPassed = s_passed;
+	p.money = player::g.money;
+	p.hasState = true;
+	p.x = player::g.x; p.y = player::g.y; p.z = player::g.z; p.heading = player::g.heading;
+	p.area = (uint8_t)world::area();
+	p.clockH = (uint8_t)player::g_clockH; p.clockM = (uint8_t)player::g_clockM;
+	p.clockDay = (uint8_t)player::g_clockDay; p.clockMonth = (uint8_t)player::g_clockMonth;
+	p.health = (uint16_t)(player::g.health > 0.0f ? player::g.health : 100.0f);
+	p.armour = (uint16_t)(player::g.armour > 0.0f ? player::g.armour : 0.0f);
+	p.weaponType = (int16_t)player::g.weaponType;
+	p.weaponAmmo = (int16_t)player::g.weapon.total;
+	const bool ok = save::write(p);
+	if (!ok) hud::log("missions: save write failed; progress in RAM");
+	return ok;
 }
+
+bool saveNow() { return save(); }
 
 static void target() {
 	if (!s_ready || s_failed || s_warping || s_passed == 2) {
@@ -68,6 +83,19 @@ void init() {
 	if (status == save::ReadStatus::OK) {
 		s_passed = progress.missionsPassed;
 		player::g.money = progress.money;
+#ifndef GTASADS_QUICKTEST
+		if (progress.hasState) {
+			world::setArea(progress.area);
+			player::teleport(progress.x, progress.y, progress.z, progress.heading);
+			player::setClock(progress.clockH, progress.clockM);
+			player::g_clockDay = progress.clockDay;
+			player::g_clockMonth = progress.clockMonth;
+			player::g.health = (float)progress.health;
+			player::g.armour = (float)progress.armour;
+			if (progress.weaponType > 0 && progress.weaponAmmo > 0)
+				player::giveWeapon(progress.weaponType, progress.weaponAmmo);
+		}
+#endif
 	} else {
 		if (status == save::ReadStatus::INVALID)
 			hud::log("missions: invalid save; starting prologue");

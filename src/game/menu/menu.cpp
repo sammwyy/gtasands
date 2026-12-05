@@ -16,6 +16,7 @@
 #include "game/hud/chud.h"
 #include "game/hud/radar.h"
 #include "game/hud/subfb.h"
+#include "game/missions.h"
 #include "game/player.h"
 #include "mem/mem.h"
 #include "platform/fs.h"
@@ -460,8 +461,11 @@ void CMenuManager::processMenuOptions(int8_t lr, bool& cancel, bool accept) {
 		return;
 	case MENU_ACTION_SAVE_SLOT:
 	case MENU_ACTION_SAVE_GAME:
-		// all slots are free on DS for now; nothing happens (AUDIO error in OG)
 		m_SelectedSlot = m_nCurrentScreenItem - 1;
+		if (!m_bMainMenuSwitch && missions::saveNow()) {
+			sfx::select_();
+			m_bMenuActive = false;
+		}
 		return;
 	case MENU_ACTION_QUIT: m_WantsQuit = true; return;
 	case MENU_ACTION_MENU_CLOSE:

@@ -359,12 +359,14 @@ Simulation is fixed-step 60 Hz (one `updateMove` per elapsed vblank, max 4).
   NPC companions, enemy pursuit, scripted cutscenes/animation, voice lines, respect
   and all later missions remain unported; the route is **not** full mission parity.
   `QUICKTEST=1` keeps the existing Grove spawn for performance test compatibility.
-- `sd:/gtasads_missions.dat` (or `fat:`) stores a 16-byte version-2 checksummed
-  snapshot (0..2 completed scripts, cash). The wire layout, checksum and
-  SD/FAT access belong to `platform/nds/platform/save.cpp`; gameplay sees
-  only `save::Progress` and `save::ReadStatus`. Invalid and old prototype saves reset
-  progression. Active missions restart from their trigger after reboot; no position,
-  interior stack, inventory, SCM globals or script-created entrances are saved.
+- `sd:/gtasads_missions.dat` (or `fat:`) stores a 64-byte version-3 CRC32-checksummed
+  snapshot (0..2 completed scripts, cash, player position/heading/area, clock,
+  health/armour, equipped weapon/ammo) with backwards-compatible v2 reading. The wire
+  layout, CRC32 and SD/FAT access belong to `platform/nds/platform/save.cpp`; gameplay
+  sees only `save::Progress` and `save::ReadStatus`, and the pause menu's Save action
+  writes it directly via `missions::saveNow()`. Invalid saves reset progression.
+  Active missions restart from their trigger after reboot; interior stack, full weapon
+  slots, SCM globals and script-created entrances are not yet saved.
   `CHTS > WORLD` still overrides access for the current session only.
 
 ## 6aa. In-game cinematics (`game/cutscene.*`)
