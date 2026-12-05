@@ -139,7 +139,7 @@ void draw() {
 	const float adx = ax * 8.0f - px, adz = -(ay * 8.0f - py);
 	s32 attached[12];
 	if (cutscene::isOriginal()) cutscene::drawPlayer(px, py, vz);
-	else if (sniperZoom || player::hiddenInVehicle() || (player::vehicleId() < 0 && player::camDist() < 1.35f)) {}
+	else if (sniperZoom || player::hiddenInVehicle() || (player::vehicleId() < 0 && player::camDist() < 0.45f)) {}
 	else if (player::attachedMatrix(px, py, vz, attached)) cj::drawBasis(attached);
 	else cj::draw(0.0f, 0.0f, player::g.z - vz, player::g.heading);
 	// vehicles right after CJ (their own light0: the sun), then the map's budget

@@ -31,11 +31,6 @@ static bool s_ready, s_warping, s_active, s_failed, s_newGame;
 static int s_pendingLoadSlot = -1;
 static int s_bike = -1;
 static uint32_t s_retryAt, s_warpAt;
-static const cutscene::Shot FUNERAL[] = {
-	{ { 947.9119f, -1103.912f, 23.4476f }, { 946.9478f, -1103.822f, 23.6977f }, 90, "SWEET & KENDL" },
-	{ { 952.0f, -1110.0f, 29.0f }, { 970.0f, -1108.0f, 23.0f }, 150, "GET BACK TO GROVE STREET" },
-	{ { 967.0f, -1114.0f, 25.5f }, { 971.0f, -1108.0f, 23.0f }, 60, "GET ON THE BIKE" }
-};
 
 static bool saveToSlot(int slot) {
 	save::Progress p{};
@@ -256,7 +251,7 @@ void update() {
 		}
 		player::placeOnGround();
 		s_warping = false;
-		cutscene::start(FUNERAL, sizeof FUNERAL / sizeof FUNERAL[0]);
+		cutscene::triggerChain("intro1a", "intro1b");
 		target();
 		return;
 	}

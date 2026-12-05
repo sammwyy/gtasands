@@ -156,9 +156,12 @@ static bool jobPrologueText() {
 static bool jobCutscene() {
 	if (missions::newGame()) {
 		if (cutscene::preloadOriginal("prolog1")) {
-			world::setArea(14);
+			cutscene::queueNext("prolog3", 0);
+			world::setArea(cutscene::sceneArea());
 			cutscene::placeOriginal();
 		} else if (cutscene::preloadOriginal("prolog3")) {
+			cutscene::queueNext(nullptr, 0);
+			world::setArea(cutscene::sceneArea());
 			cutscene::placeOriginal();
 		}
 	}
@@ -214,10 +217,17 @@ static bool (*const s_jobs[])() = {
 };
 static constexpr int NUM_JOBS = sizeof(s_jobs) / sizeof(s_jobs[0]);
 static bool jobNextScene() {
-	world::setArea(0);
+	const char* next = cutscene::nextQueuedName();
+	const int area = cutscene::nextQueuedArea();
+	cutscene::queueNext(nullptr, 0);
+	world::setArea(area);
 	col::resetScene();
-	if (cutscene::preloadOriginal("prolog3")) cutscene::placeOriginal();
-	else hud::log("cutscene: prolog3 unavailable; returning to gameplay");
+	if (cutscene::preloadOriginal(next)) {
+		world::setArea(cutscene::sceneArea());
+		cutscene::placeOriginal();
+	} else {
+		hud::log("cutscene: %s unavailable; returning to gameplay", next);
+	}
 	return true;
 }
 static int s_transitionWait;

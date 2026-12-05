@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "audio/audioengine.h"
 #include "audio/aestream.h"
@@ -34,10 +35,18 @@ static uint8_t s_count;
 static uint32_t s_start, s_total;
 static bool s_original, s_ready, s_placed, s_haveReturn, s_next;
 static uint8_t s_stage;
+static int s_cutArea;
+static uint32_t s_audioTrack;
+static char s_curName[20];
+static char s_nextName[20];
+static char s_chainAfter[20];
+static int s_nextArea;
 static int s_animBlock;
 static float s_offset[3], s_root[3], s_return[4];
 static uint32_t s_animTick;
 static constexpr int MAX_CAM_KEYS = 128;
+static constexpr int MAX_ACTORS = 12;
+static constexpr int MAX_CARS = 4;
 static constexpr float OBJ_Z_OFFSET = 1.0f; // CCutsceneMgr::SetupCutsceneToStart: ms_cutsceneOffset.z += 1.f
 
 struct ScalarKey { uint16_t time; float val, incoming, outgoing; bool inValid, outValid; };
@@ -49,33 +58,23 @@ static uint8_t s_camCount[2];
 struct Subtitle { uint16_t from, to; char key[16]; };
 static Subtitle s_subtitles[32];
 static uint8_t s_subCount;
-struct ActorDef { const char* model; const char* animation; bool cutsceneModel; };
-static const ActorDef s_airportActors[] = {
-	{ "csstew", "csstew", true }, { "csbogman", "csbogman", true },
-	{ "cssuitcase", "cssuitcase-1", true }, { "cssuitcase", "cssuitcase-2", true }
-};
-static const ActorDef s_groveActors[] = {
-	{ "tenpen", "cstenpenny", false }, { "hern", "cshernandez", false },
-	{ "pulaski", "cspulaski", false }, { "cs9mm", "cs9mm-1", true },
-	{ "cs9mm", "cs9mm-2", true }, { "cshandcuff", "cshandcuff", true },
-	{ "csmoneystck", "csmoneystck", true }, { "csgizmo", "csgizmo", true }
-};
 struct Actor {
-	const char* model;
-	const char* animation;
+	char model[24];
+	char animation[24];
 	bool cutsceneModel;
 	int handle = -1;
 	animstore::Clip* clip = nullptr;
 	anim::Player player{};
 	s32 world[anim::MAX_NODES * 12]{};
 };
-static Actor s_actors[8];
+static Actor s_actors[MAX_ACTORS];
 static uint8_t s_numActors;
 static int s_actorStage;
 static uint32_t s_actorWaitAt;
 struct CarActor {
-	const char* model;
-	const char* animation;
+	char model[24];
+	char animation[24];
+	int vehModelId = 0;
 	int id = -1;
 	animstore::Clip* clip = nullptr;
 	bool hasPrev = false;
@@ -86,12 +85,54 @@ struct AttachBinding {
 	int8_t parentSlot;
 	int16_t boneId;
 };
-static CarActor s_cars[2];
+static CarActor s_cars[MAX_CARS];
 static uint8_t s_numCars;
 static AttachBinding s_attach[8];
 static uint8_t s_numAttach;
 static int s_carStage;
 static uint32_t s_carWaitAt;
+
+static int resolveCutVehicleModelId(const char* name) {
+	if (!strcasecmp(name, "cstaxi92") || !strcasecmp(name, "taxi")) return 420;
+	if (!strcasecmp(name, "cscopcarla92") || !strcasecmp(name, "copcarla")) return 596;
+	if (!strcasecmp(name, "csgreenwoo92") || !strcasecmp(name, "greenwoo")) return 492;
+	if (!strcasecmp(name, "csglendale92") || !strcasecmp(name, "glendale")) return 466;
+	if (!strcasecmp(name, "cspicador92") || !strcasecmp(name, "picador")) return 600;
+	if (!strcasecmp(name, "csbmx92") || !strcasecmp(name, "bmx")) return 481;
+	if (!strcasecmp(name, "csvoodoo92") || !strcasecmp(name, "voodoo")) return 412;
+	return 0;
+}
+
+static bool resolveStockPedFallback(const char* csName, char* out, size_t cap) {
+	struct Map { const char* cs; const char* ped; };
+	static const Map k_map[] = {
+		{ "cstenpenny", "tenpen" }, { "cshernandez", "hern" }, { "cspulaski", "pulaski" },
+		{ "cssmoke", "smoke" }, { "cssweet", "sweet" }, { "csryder", "ryder" },
+		{ "cskendl", "kendl" }, { "csogloc", "ogloc" }, { "csbdup", "bdup" },
+		{ "cscesar", "cesar" }, { "cswoozie", "wuzimu" }, { "cstruth", "truth" },
+	};
+	for (const Map& m : k_map) {
+		if (!strcasecmp(csName, m.cs)) {
+			snprintf(out, cap, "%s", m.ped);
+			return true;
+		}
+	}
+	return false;
+}
+
+static uint32_t audioTrackForScene(const char* name) {
+	if (!strcasecmp(name, "prolog1")) return 706;
+	if (!strcasecmp(name, "prolog3")) return 708;
+	if (!strcasecmp(name, "intro1a")) return 709;
+	if (!strcasecmp(name, "intro1b")) return 710;
+	return 0;
+}
+
+static int defaultAreaForScene(const char* name) {
+	if (!strcasecmp(name, "prolog1")) return 14;
+	if (!strcasecmp(name, "intro1a")) return 3;
+	return 0;
+}
 
 static void positionCar(CarActor& car, uint32_t time) {
 	if (car.id < 0 || !car.clip) return;
@@ -161,8 +202,8 @@ static void begin(uint32_t total) {
 	s_total = total;
 	chud::invalidate();
 	audio::setGameActive(false);
-	if (s_original) aestream::play(s_stage == 0 ? 706 : 708, 0.0f, false, false);
-	hud::log("cutscene: start %lu frames", (unsigned long)total);
+	if (s_original && s_audioTrack) aestream::play(s_audioTrack, 0.0f, false, false);
+	hud::log("cutscene: start %s (%lu frames)", s_curName[0] ? s_curName : "shot", (unsigned long)total);
 }
 
 bool start(const Shot* shots, uint8_t count) {
@@ -182,7 +223,7 @@ bool start(const Shot* shots, uint8_t count) {
 void stop() {
 	if (active()) {
 		const bool original = s_original;
-		const bool follow = original && s_stage == 0 && timing::vblanks() - s_start >= s_total;
+		const bool follow = original && s_nextName[0] != '\0' && timing::vblanks() - s_start >= s_total;
 		s_original = false;
 		s_shots = nullptr;
 		s_count = 0;
@@ -195,6 +236,7 @@ void stop() {
 			cj::setCutsceneBlock(animstore::NO_BLOCK);
 			player::teleport(s_return[0], s_return[1], s_return[2], s_return[3]);
 			if (!follow && world::area() != 0) world::setArea(0);
+			if (!follow) s_nextName[0] = '\0';
 			col::resetScene();
 			s_ready = s_placed = false;
 			s_next = follow;
@@ -206,7 +248,27 @@ void stop() {
 }
 bool active() { return s_shots || s_original; }
 bool isOriginal() { return s_original; }
-bool takeNextOriginal() { const bool next = s_next; s_next = false; return next; }
+void queueNext(const char* name, int area) {
+	if (name && name[0]) snprintf(s_nextName, sizeof s_nextName, "%s", name);
+	else s_nextName[0] = '\0';
+	s_nextArea = area;
+}
+void triggerChain(const char* first, const char* second) {
+	if (!first || !first[0]) return;
+	snprintf(s_nextName, sizeof s_nextName, "%s", first);
+	s_nextArea = defaultAreaForScene(first);
+	if (second && second[0]) snprintf(s_chainAfter, sizeof s_chainAfter, "%s", second);
+	else s_chainAfter[0] = '\0';
+	s_next = true;
+}
+const char* nextQueuedName() { return s_nextName[0] ? s_nextName : "prolog3"; }
+int nextQueuedArea() { return s_nextArea; }
+int sceneArea() { return s_cutArea; }
+bool takeNextOriginal() {
+	const bool next = s_next;
+	s_next = false;
+	return next;
+}
 bool originalReady() { return s_ready && s_placed; }
 
 static void evalOriginalCam(uint32_t elapsed, float eye[3], float target[3], float* fovY, float* rollDeg);
@@ -382,27 +444,61 @@ static bool readTrack(FILE* f, int section) {
 }
 
 bool preloadOriginal(const char* name) {
+	releaseCars();
+	releaseActors();
+	s_actorStage = 0;
 	s_ready = false;
 	s_scalarCount[0] = s_scalarCount[1] = 0;
 	s_camCount[0] = s_camCount[1] = s_subCount = 0;
+	s_numActors = s_numCars = s_numAttach = 0;
 	if (!name || strlen(name) > 16) return false;
 	for (const char* p = name; *p; p++)
 		if (!(*p >= 'a' && *p <= 'z') && !(*p >= '0' && *p <= '9')) return false;
-	char path[64], line[256];
+	snprintf(s_curName, sizeof s_curName, "%s", name);
 	s_stage = strcmp(name, "prolog1") == 0 ? 0 : 1;
+	s_cutArea = defaultAreaForScene(name);
+	s_audioTrack = audioTrackForScene(name);
+	char path[64], line[256];
 	snprintf(path, sizeof path, "game:/anim/cuts/%s.cut", name);
 	FILE* f = fopen(path, "rb");
 	bool offset = false;
-	bool inText = false;
-	bool inAttach = false;
-	s_numAttach = 0;
+	enum Sec { SEC_NONE, SEC_MODEL, SEC_TEXT, SEC_ATTACH } sec = SEC_NONE;
 	while (f && fgets(line, sizeof line, f)) {
 		if (sscanf(line, "offset %f %f %f", &s_offset[0], &s_offset[1], &s_offset[2]) == 3)
 			offset = true;
-		if (!strncmp(line, "text", 4)) { inText = true; inAttach = false; }
-		else if (!strncmp(line, "attach", 6)) { inAttach = true; inText = false; }
-		else if ((inText || inAttach) && !strncmp(line, "end", 3)) { inText = false; inAttach = false; }
-		else if (inText && s_subCount < 32) {
+		if (!strncmp(line, "model", 5)) { sec = SEC_MODEL; continue; }
+		if (!strncmp(line, "text", 4)) { sec = SEC_TEXT; continue; }
+		if (!strncmp(line, "attach", 6)) { sec = SEC_ATTACH; continue; }
+		if (sec != SEC_NONE && !strncmp(line, "end", 3)) { sec = SEC_NONE; continue; }
+		if (sec == SEC_MODEL) {
+			int slotFlag = 0;
+			char mdlName[24] = {}, animName[24] = {};
+			if (sscanf(line, "%d , %23[^,\r\n ] , %23[^,\r\n ]", &slotFlag, mdlName, animName) == 3) {
+				if (!strcasecmp(mdlName, "csplay")) continue; // CJ driven by cj::startCutsceneClip
+				const int vehId = resolveCutVehicleModelId(mdlName);
+				if (vehId > 0) {
+					if (s_numCars < MAX_CARS) {
+						CarActor& car = s_cars[s_numCars++];
+						car = {};
+						snprintf(car.model, sizeof car.model, "%s", mdlName);
+						snprintf(car.animation, sizeof car.animation, "%s", animName);
+						car.vehModelId = vehId;
+					}
+				} else if (s_numActors < MAX_ACTORS) {
+					Actor& a = s_actors[s_numActors++];
+					a = {};
+					char stockPed[24];
+					if (resolveStockPedFallback(mdlName, stockPed, sizeof stockPed)) {
+						snprintf(a.model, sizeof a.model, "%s", stockPed);
+						a.cutsceneModel = false;
+					} else {
+						snprintf(a.model, sizeof a.model, "%s", mdlName);
+						a.cutsceneModel = true;
+					}
+					snprintf(a.animation, sizeof a.animation, "%s", animName);
+				}
+			}
+		} else if (sec == SEC_TEXT && s_subCount < 32) {
 			unsigned from, duration;
 			char key[16];
 			if (sscanf(line, "%u,%u,%15[A-Za-z0-9@_]", &from, &duration, key) == 3 &&
@@ -412,7 +508,7 @@ bool preloadOriginal(const char* name) {
 				sub.to = (uint16_t)((from + duration) * 60 / 1000);
 				snprintf(sub.key, sizeof sub.key, "%s", key);
 			}
-		} else if (inAttach && s_numAttach < 8) {
+		} else if (sec == SEC_ATTACH && s_numAttach < 8) {
 			int propId = -1, parentId = -1, boneId = 0;
 			if (sscanf(line, "%d, %d, %d", &propId, &parentId, &boneId) == 3 && propId >= 0 && parentId >= 0) {
 				s_attach[s_numAttach++] = { (int8_t)propId, (int8_t)parentId, (int16_t)boneId };
@@ -441,7 +537,12 @@ bool preloadOriginal(const char* name) {
 	}
 	animstore::release(clip);
 	s_ready = valid;
-	hud::log("cutscene: %s %s", name, valid ? "loaded" : "invalid");
+	if (valid && s_chainAfter[0] && strcasecmp(name, s_chainAfter) != 0) {
+		snprintf(s_nextName, sizeof s_nextName, "%s", s_chainAfter);
+		s_nextArea = defaultAreaForScene(s_chainAfter);
+		s_chainAfter[0] = '\0';
+	}
+	hud::log("cutscene: %s %s (%u actors, %u cars)", name, valid ? "loaded" : "invalid", s_numActors, s_numCars);
 	return valid;
 }
 
@@ -449,13 +550,8 @@ bool preloadActorsStep() {
 	if (!s_ready || !s_placed) return true;
 	if (!s_actorStage) {
 		peds::suspendForCutscene();
-		const ActorDef* defs = s_stage == 0 ? s_airportActors : s_groveActors;
-		s_numActors = s_stage == 0 ? 4 : 8;
 		for (int i = 0; i < s_numActors; i++) {
 			Actor& a = s_actors[i];
-			a.model = defs[i].model;
-			a.animation = defs[i].animation;
-			a.cutsceneModel = defs[i].cutsceneModel;
 			a.handle = pedmodel::requestCutscene(a.model, a.cutsceneModel);
 		}
 		s_actorStage = 1;
@@ -492,19 +588,10 @@ bool preloadActorsStep() {
 bool preloadVehiclesStep() {
 	if (!s_ready || !s_placed) return true;
 	if (!s_carStage) {
-		static const CarActor airport[] = { { "cstaxi92", "cstaxi92" } };
-		static const CarActor grove[] = {
-			{ "cstaxi92", "cstaxi92" }, { "cscopcarla92", "cscopcarla92" }
-		};
-		const CarActor* defs = s_stage == 0 ? airport : grove;
-		s_numCars = s_stage == 0 ? 1 : 2;
 		for (int i = 0; i < s_numCars; i++) {
 			CarActor& car = s_cars[i];
-			car.model = defs[i].model;
-			car.animation = defs[i].animation;
 			car.clip = animstore::acquire(s_animBlock, car.animation);
-			const int model = !strcmp(car.model, "cstaxi92") ? 420 : 596;
-			const int index = vehdata::findModel(model);
+			const int index = vehdata::findModel(car.vehModelId);
 			if (car.clip && index >= 0)
 				car.id = veh::spawn(index, s_offset[0], s_offset[1], s_offset[2], 0.0f, -1, car.model);
 			positionCar(car, 0);
@@ -594,7 +681,7 @@ void drawActors(float x, float y, float z) {
 			const float dy = s_offset[1] + root[1] / 4096.0f - eye[1];
 			const float dz = s_offset[2] + OBJ_Z_OFFSET + root[2] / 4096.0f - eye[2];
 			const float forward = (dx * dir[0] + dy * dir[1] + dz * dir[2]) / dirLength;
-			const float pad = m->skel->numBones <= 4 ? 0.8f : 1.8f;
+			const float pad = m->skel->numBones <= 4 ? 1.5f : 3.5f;
 			const float radius = (forward > 0.0f ? forward * coneTan : 0.0f) + pad;
 			if (forward < -pad || forward > 80.0f ||
 			    dx * dx + dy * dy + dz * dz - forward * forward > radius * radius) continue;

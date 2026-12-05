@@ -222,12 +222,18 @@ void CMenuManager::process() {
 	}
 }
 
+static inline bool itemHidden(bool mainMenu, const tMenuScreen& scr, int i) {
+	return mainMenu && scr.m_aItems[i].m_nTargetMenu == SCREEN_GAME_SAVE;
+}
+
 uint32_t CMenuManager::getNumberOfMenuOptions() {
 	if (m_nCurrentScreen == SCREEN_MAP || m_nCurrentScreen == SCREEN_BRIEF) return 2;
 	uint8_t r = 0;
-	for (auto& item : aScreens[m_nCurrentScreen].m_aItems) {
-		if (!item.m_nActionType) break;
-		if (item.m_nActionType != MENU_ACTION_TEXT && item.m_nActionType != MENU_ACTION_SKIP) r++;
+	const auto& scr = aScreens[m_nCurrentScreen];
+	for (int i = 0; i < 12 && scr.m_aItems[i].m_nActionType; i++) {
+		const auto& item = scr.m_aItems[i];
+		if (item.m_nActionType != MENU_ACTION_TEXT && item.m_nActionType != MENU_ACTION_SKIP &&
+		    !itemHidden(m_bMainMenuSwitch, scr, i)) r++;
 	}
 	return r;
 }
@@ -385,7 +391,9 @@ void CMenuManager::processUserInput(bool down, bool up, bool enter, bool back, i
 	if (getNumberOfMenuOptions() > 1 && down) {
 		if (m_nCurrentScreen != SCREEN_MAP) sfx::highlight();
 		m_nCurrentScreenItem++;
-		for (; scr.m_aItems[m_nCurrentScreenItem].m_nActionType == MENU_ACTION_SKIP; m_nCurrentScreenItem++);
+		for (; m_nCurrentScreenItem < TI_OPTION && scr.m_aItems[m_nCurrentScreenItem].m_nActionType &&
+		       (scr.m_aItems[m_nCurrentScreenItem].m_nActionType == MENU_ACTION_SKIP ||
+		        itemHidden(m_bMainMenuSwitch, scr, m_nCurrentScreenItem)); m_nCurrentScreenItem++);
 		if (m_nCurrentScreenItem >= TI_OPTION || !scr.m_aItems[m_nCurrentScreenItem].m_nActionType)
 			m_nCurrentScreenItem = scr.m_aItems[0].m_nActionType == MENU_ACTION_TEXT ? 1 : 0;
 	}
@@ -394,10 +402,14 @@ void CMenuManager::processUserInput(bool down, bool up, bool enter, bool back, i
 		auto firstSpecial = scr.m_aItems[0].m_nActionType == 1;
 		if (m_nCurrentScreenItem <= (firstSpecial ? 1 : 0)) {
 			for (; m_nCurrentScreenItem < TI_ENTER && scr.m_aItems[m_nCurrentScreenItem + 1].m_nActionType; m_nCurrentScreenItem++);
-			for (; scr.m_aItems[m_nCurrentScreenItem].m_nActionType == MENU_ACTION_SKIP; m_nCurrentScreenItem--);
+			for (; m_nCurrentScreenItem > 0 &&
+			       (scr.m_aItems[m_nCurrentScreenItem].m_nActionType == MENU_ACTION_SKIP ||
+			        itemHidden(m_bMainMenuSwitch, scr, m_nCurrentScreenItem)); m_nCurrentScreenItem--);
 		} else {
 			m_nCurrentScreenItem--;
-			for (; scr.m_aItems[m_nCurrentScreenItem].m_nActionType == MENU_ACTION_SKIP; m_nCurrentScreenItem--);
+			for (; m_nCurrentScreenItem > 0 &&
+			       (scr.m_aItems[m_nCurrentScreenItem].m_nActionType == MENU_ACTION_SKIP ||
+			        itemHidden(m_bMainMenuSwitch, scr, m_nCurrentScreenItem)); m_nCurrentScreenItem--);
 		}
 	}
 	if (enter) {
@@ -405,6 +417,7 @@ void CMenuManager::processUserInput(bool down, bool up, bool enter, bool back, i
 		if (!back) {
 			auto type = aScreens[m_nCurrentScreen].m_aItems[m_nCurrentScreenItem].m_nType;
 			if (type >= FIRST_SAVE_SLOT && type <= MAX_SAVE_SLOT &&
+			    m_nCurrentScreen != SCREEN_GAME_SAVE &&
 			    m_Slots[m_nCurrentScreenItem - 1] != eSlotState::SLOT_FILLED)
 				sfx::error();
 			else
@@ -746,7 +759,8 @@ void CMenuManager::drawDsMenus() {
 	int rows[12], count = 0, selected = 0;
 	for (int i = 0; i < 12 && scr.m_aItems[i].m_nActionType; i++) {
 		const auto action = scr.m_aItems[i].m_nActionType;
-		if (action == MENU_ACTION_TEXT || action == MENU_ACTION_SKIP || !scr.m_aItems[i].m_szName[0]) continue;
+		if (action == MENU_ACTION_TEXT || action == MENU_ACTION_SKIP || !scr.m_aItems[i].m_szName[0] ||
+		    itemHidden(m_bMainMenuSwitch, scr, i)) continue;
 		if (i == m_nCurrentScreenItem) selected = count;
 		rows[count++] = i;
 	}
@@ -973,7 +987,7 @@ void CMenuManager::drawStandardMenus(bool drawTitle) {
 				item.m_Y = scr.m_aItems[i - 1].m_Y + lineHeight;
 			}
 		}
-		if (item.m_nActionType == MENU_ACTION_TEXT || !item.m_szName[0]) continue;
+		if (item.m_nActionType == MENU_ACTION_TEXT || !item.m_szName[0] || itemHidden(m_bMainMenuSwitch, scr, i)) continue;
 
 		const bool isSlot = item.m_nType >= FIRST_SAVE_SLOT && item.m_nType <= MAX_SAVE_SLOT;
 		const GxtChar* displayText = nullptr;
