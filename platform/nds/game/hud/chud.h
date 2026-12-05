@@ -1,5 +1,7 @@
 #pragma once
 
+#include <stdint.h>
+
 // CHud port for the bottom screen. Draws the real in-game HUD (clock, money,
 // wanted stars, weapon icon + ammo, health/armor/breath bars, zone & vehicle
 // names) plus the rotating radar, all into the software framebuffer.
@@ -13,6 +15,12 @@ bool ready();
 // content changed are repainted; invalidate() forces a full repaint.
 void draw();
 void invalidate();
+
+enum BannerKind : uint8_t { BANNER_NONE, BANNER_WASTED, BANNER_BUSTED, BANNER_MISSION_PASSED };
+void showBanner(BannerKind kind, const char* title, const char* sub = nullptr,
+                int cash = 0, int respect = 0, uint32_t frames = 240);
+void clearBanner();
+bool bannerActive();
 
 // Fills buf with a one-line subsystem summary (tile cache, sprites, zone).
 // Used by the fat-backend smoke marker in DEBUG builds.

@@ -4,10 +4,13 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "audio/aestream.h"
 #include "game/cutscene.h"
 #include "game/entryexits.h"
+#include "game/hud/chud.h"
 #include "game/hud/radar.h"
 #include "game/player.h"
+#include "game/sfx.h"
 #include "game/text/gxt.h"
 #include "game/vehicle.h"
 #include "game/vehicledata.h"
@@ -202,10 +205,28 @@ public:
 		TheText.loadMission("game:/text/american.gxt", table);
 	}
 	void printText(const char* key, int durationMs, int style) override {
-		(void)style;
 		const char* txt = (const char*)TheText.get(key);
-		snprintf(s_text, sizeof s_text, "%s", txt && txt[0] ? txt : key);
+		const char* show = txt && txt[0] ? txt : key;
+		if (style == 1 && (!strcmp(key, "M_PASS") || !strcmp(key, "M_PASSD") || !strcmp(key, "M_PASSR"))) {
+			chud::showBanner(chud::BANNER_MISSION_PASSED, "MISSION PASSED!", nullptr, 0, 1,
+			                 (uint32_t)(durationMs > 0 ? durationMs * 60 / 1000 : 240));
+			return;
+		}
+		snprintf(s_text, sizeof s_text, "%s", show);
 		s_textUntil = timing::vblanks() + (uint32_t)(durationMs > 0 ? durationMs * 60 / 1000 : 120);
+	}
+	void printBigNumber(const char* key, int number, int durationMs, int style) override {
+		(void)style;
+		const uint32_t frames = (uint32_t)(durationMs > 0 ? durationMs * 60 / 1000 : 240);
+		if (!strcmp(key, "M_PASS") || !strcmp(key, "M_PASSD") || !strcmp(key, "M_PASSR")) {
+			chud::showBanner(chud::BANNER_MISSION_PASSED, "MISSION PASSED!", nullptr, number, 1, frames);
+		} else {
+			chud::showBanner(chud::BANNER_MISSION_PASSED, key, nullptr, number, 0, frames);
+		}
+	}
+	void playMissionPassedTune(int tuneId) override {
+		const uint32_t track = tuneId == 2 ? 2u : 1u;
+		if (!aestream::play(track, 0.0f, false, false)) sfx::select_();
 	}
 	void clearPrints() override { s_text[0] = '\0'; s_textUntil = 0; }
 

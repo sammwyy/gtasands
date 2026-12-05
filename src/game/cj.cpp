@@ -9,9 +9,12 @@
 #include "assets/model.h"
 #include "game/anim.h"
 #include "game/animstore.h"
+#include "game/cutscene.h"
 #include "game/debugopts.h"
 #include "game/hud/hudtex.h"
+#include "game/player.h"
 #include "game/streaming.h"
+#include "game/weaponmodel.h"
 #include "hud/hud.h"
 #include "mem/mem.h"
 #include "render/gxlist.h"
@@ -643,6 +646,7 @@ static void girthFor(int16_t id, float& fatAdd, float& musAdd) {
 // shoulder mesh sticks out as a box above the arm.
 struct ShoulderBones { int breast, upperArm, clavicle; };
 static ShoulderBones s_shoulders[2];
+static int s_rightHandNode = -1;
 
 static int nodeOf(const mdl::Model* m, int16_t boneId) {
 	for (int n = 0; n < m->numBones; n++)
@@ -660,6 +664,7 @@ static void findShoulderBones(const mdl::Model* m) {
 		b.upperArm = nodeOf(m, k_ids[s][1]);
 		b.clavicle = nodeOf(m, k_ids[s][2]);
 	}
+	s_rightHandNode = m && m->nodes ? nodeOf(m, 24) : -1;   // BONE_R_HAND = 24
 }
 
 // CMatrix::ConvertToEulerAngles / ConvertFromEulerAngles for the one flag set
@@ -855,6 +860,11 @@ static void drawPose(const m4x3* entity, float x, float y, float z, float headin
 		gx::callList(p.list);
 		s_vertCount += p.verts;
 	}
+	if (dbg::opts.drawCj && !cutscene::isOriginal() && !player::g.inVehicle && s_rightHandNode >= 0) {
+		glRestoreMatrix(SLOT_BASE);
+		glMultMatrix4x3((const m4x3*)(s_world + s_rightHandNode * 12));
+		weaponmodel::drawInHand();
+	}
 	if (dbg::opts.skeleton) overlay::draw(drawSkeleton, (void*)skel);
 	glPopMatrix(1);
 	glBindTexture(GL_TEXTURE_2D, 0);
@@ -864,6 +874,7 @@ static void drawPose(const m4x3* entity, float x, float y, float z, float headin
 int vertCount() { return s_vertCount; }
 
 void setLight(u8 r, u8 g, u8 b) {
+	weaponmodel::setLight(r, g, b);
 	const u16 t = RGB15(r >> 3, g >> 3, b >> 3);
 	if (t == s_light) return;
 	s_light = t;

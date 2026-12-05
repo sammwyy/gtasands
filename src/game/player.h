@@ -133,6 +133,10 @@ void takeDamage(float damage);
 // CJ's pain voice; death (KO_*) when it empties the health.
 void meleeHitBy(float fx, float fy, int move, float damage);
 bool isDown();   // knocked down / getting up / dead: peds kick instead of punching
+void bust();     // CTaskSimpleArrestPed: arrested by police -> BUSTED banner + police respawn
+bool isBusted();
+bool isClimbing();
+bool isSwimming();
 // CWanted::RegisterCrime -> ReportCrimeNow multipliers: chaos points, stars at
 // 50 / 180 / 550 / 1200 / 2400 / 4600 (UpdateWantedLevel), one point lost per
 // second without police within 18 m (CWanted::Update).
@@ -150,6 +154,7 @@ void debugSetView(float yaw, float pitch);   // headless tests: face + camera he
 // CPed::GiveWeapon. Same type in a slot adds ammo; a new type replaces it
 // and is selected. Melee has no ammo count.
 void giveWeapon(int type, int ammo);
+void cycleWeapon(int dir = 1);     // switches to next (+1) or previous (-1) owned weapon slot
 
 // Debug quick actions (hud/debugui GAME tab).
 void clearWeapons();               // back to fists only

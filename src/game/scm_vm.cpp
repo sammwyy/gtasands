@@ -1487,6 +1487,25 @@ int Vm::stepThread(Thread& t) {
 		if (m_host) m_host->printText(key, m_params[0].i, m_params[1].i);
 		return 0;
 	}
+	case 0x01E3: { // PRINT_WITH_NUMBER_BIG "key" num ms style (e.g. M_PASS $reward)
+		char key[16];
+		readTextLabel(t, key, sizeof key);
+		collectParams(t, 3);
+		if (m_host) m_host->printBigNumber(key, m_params[0].i, m_params[1].i, m_params[2].i);
+		return 0;
+	}
+	case 0x0394: // PLAY_MISSION_PASSED_TUNE id
+		collectParams(t, 1);
+		if (m_host) m_host->playMissionPassedTune(m_params[0].i);
+		return 0;
+	case 0x030C: // PLAYER_MADE_PROGRESS n
+		collectParams(t, 1);
+		return 0;
+	case 0x0318: { // REGISTER_MISSION_PASSED "name"
+		char nm[16];
+		readTextLabel(t, nm, sizeof nm);
+		return 0;
+	}
 	case 0x03E5: { // PRINT_HELP "key"
 		char key[16];
 		readTextLabel(t, key, sizeof key);

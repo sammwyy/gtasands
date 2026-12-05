@@ -12,7 +12,9 @@
 #include "game/menu/menu.h"
 #include "game/missions.h"
 #include "game/player.h"
+#include "game/sfx.h"
 #include "game/streaming.h"
+#include "platform/input.h"
 #include "platform/timing.h"
 
 // Port of the CHud pieces that fit the DS bottom screen (gta-reversed
@@ -327,6 +329,34 @@ static Region s_missionBox = { 120, 119, 136, 29, 0, false };
 static Region s_namesBox = { RADAR_BOX_X1, 148, subfb::W - RADAR_BOX_X1, subfb::H - 148, 0, false };
 static bool s_namesShown;
 
+static BannerKind s_bannerKind;
+static char s_bannerTitle[40];
+static char s_bannerSub[40];
+static int s_bannerCash, s_bannerRespect;
+static uint32_t s_bannerUntil;
+static bool s_bannerWasShown;
+
+void showBanner(BannerKind kind, const char* title, const char* sub, int cash, int respect, uint32_t frames) {
+	s_bannerKind = kind;
+	snprintf(s_bannerTitle, sizeof s_bannerTitle, "%s", title ? title : "");
+	snprintf(s_bannerSub, sizeof s_bannerSub, "%s", sub ? sub : "");
+	s_bannerCash = cash;
+	s_bannerRespect = respect;
+	s_bannerUntil = timing::vblanks() + (frames ? frames : 180);
+	invalidate();
+}
+
+void clearBanner() {
+	if (s_bannerKind != BANNER_NONE) {
+		s_bannerKind = BANNER_NONE;
+		invalidate();
+	}
+}
+
+bool bannerActive() {
+	return s_bannerKind != BANNER_NONE && (int32_t)(s_bannerUntil - timing::vblanks()) > 0;
+}
+
 static u32 mix(u32 h, u32 v) { return (h ^ v) * 0x01000193u; }
 
 // Clears the region when its content signature changed; true = repaint it.
@@ -409,7 +439,14 @@ void draw() {
 		drawWanted(drawBars());
 	}
 
-	// weapon icon + ammo
+	// weapon icon + ammo (tapping the icon box cycles owned weapons immediately)
+	const input::State& in = input::get();
+	if (in.tapped && !p.inVehicle &&
+	    in.touchX >= ICON_X - 4 && in.touchX <= ICON_X + ICON_S + 4 &&
+	    in.touchY >= ICON_Y - 4 && in.touchY <= ICON_Y + ICON_S + 16) {
+		player::cycleWeapon(1);
+		sfx::highlight();
+	}
 	const subfb::Sprite& icon = updateWeaponSprite();
 	sig = mix(mix(mix(0x811C9DC5u, (u32)(uintptr_t)icon.col), (u32)p.weapon.total), (u32)p.weapon.clip);
 	sig = mix(sig, (u32)(uintptr_t)p.weapon.txd);
@@ -470,6 +507,41 @@ void draw() {
 			if (width > 117.0f) scale *= 117.0f / width;
 			hudfont::print(hudfont::STYLE_GOTHIC, 138, y, label, scale, 0.7f, c_lightBlue);
 		}
+	}
+	// Big WASTED / BUSTED / MISSION PASSED! banner overlay on bottom screen
+	if (bannerActive()) {
+		s_bannerWasShown = true;
+		const u16 titleCol = s_bannerKind == BANNER_WASTED ? c_red :
+		                     s_bannerKind == BANNER_BUSTED ? c_lightBlue : c_gold;
+		subfb::rect(14, 52, 228, 86, c_black);
+		subfb::rect(16, 54, 224, 82, c_darkGray);
+		subfb::rect(18, 56, 220, 78, c_black);
+		float ts = 0.85f;
+		const float tw = hudfont::rwidth(hudfont::STYLE_GOTHIC, (const GxtChar*)s_bannerTitle, ts);
+		if (tw > 210.0f) ts *= 210.0f / tw;
+		hudfont::print(hudfont::STYLE_GOTHIC, 128, 62, (const GxtChar*)s_bannerTitle,
+		               ts, 1.15f, titleCol, hudfont::CENTER, 2, c_black);
+		int y = 92;
+		if (s_bannerSub[0]) {
+			hudfont::print(hudfont::STYLE_GOTHIC, 128, y, (const GxtChar*)s_bannerSub,
+			               0.55f, 0.8f, c_cream, hudfont::CENTER, 1, c_black);
+			y += 16;
+		}
+		if (s_bannerCash > 0) {
+			char cb[24];
+			snprintf(cb, sizeof cb, "$%d", s_bannerCash);
+			hudfont::print(hudfont::STYLE_GOTHIC, 128, y, (const GxtChar*)cb,
+			               0.7f, 0.95f, c_green, hudfont::CENTER, 1, c_black);
+			y += 16;
+		}
+		if (s_bannerRespect > 0) {
+			hudfont::print(hudfont::STYLE_GOTHIC, 128, y, (const GxtChar*)"RESPECT +",
+			               0.6f, 0.85f, c_lightGray, hudfont::CENTER, 1, c_black);
+		}
+	} else if (s_bannerWasShown) {
+		s_bannerWasShown = false;
+		s_bannerKind = BANNER_NONE;
+		invalidate();
 	}
 }
 

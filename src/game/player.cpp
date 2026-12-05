@@ -12,6 +12,7 @@
 #include "game/cj.h"
 #include "game/collision.h"
 #include "game/debugopts.h"
+#include "game/hud/chud.h"
 #include "game/melee.h"
 #include "game/menu/menu.h"
 #include "game/pad.h"
@@ -23,6 +24,7 @@
 #include "game/vehicledata.h"
 #include "game/vehiclemodel.h"
 #include "game/waterlevel.h"
+#include "game/weaponmodel.h"
 #include "game/world.h"
 #include "game/zones.h"
 #include "hud/hud.h"
@@ -162,7 +164,7 @@ static const pedmove::PoseApi k_cjPose = { cj::pose, cj::clipPhase, cj::clipEnde
 
 // ACT_BEHIT: CTaskSimpleBeHit, ACT_DOWN / ACT_GETUP: CTaskComplexFallAndGetUp,
 // ACT_DEAD: CTaskComplexDie (held until the WASTED respawn)
-enum Action { ACT_NONE, ACT_LAUNCH, ACT_GLIDE, ACT_LAND, ACT_PUNCH, ACT_BEHIT, ACT_DOWN, ACT_GETUP, ACT_DEAD, ACT_SWIM };
+enum Action { ACT_NONE, ACT_LAUNCH, ACT_GLIDE, ACT_LAND, ACT_PUNCH, ACT_BEHIT, ACT_DOWN, ACT_GETUP, ACT_DEAD, ACT_SWIM, ACT_CLIMB, ACT_BUSTED };
 static Action s_action;
 static int s_combo;
 static float s_jumpVX, s_jumpVY, s_jumpVZ;
@@ -227,6 +229,11 @@ static int s_car = -1;
 static int s_taskSteps;
 static bool s_wantExit, s_low;
 static float s_wastedT;
+static float s_bustedT;
+static int s_bustedStars;
+static float s_climbStart[3], s_climbTarget[3];
+static bool s_climbHigh;
+static int s_climbTicks;
 static pad::Pad s_goPad;
 static float s_camCarDist = 6.0f, s_lookH = CAM_LOOK_H;
 static void endCarTask(bool onFoot);
@@ -310,6 +317,7 @@ static void equip(int slot) {
 	s_reload = 0;
 	s_fireCd = 0;
 	syncWeapon();
+	weaponmodel::setWeapon(s_slots[slot].type);
 	aeweapon::prepare(s_slots[slot].type);   // the gun's sounds stream in before the first shot
 }
 
@@ -344,8 +352,9 @@ void clearWeapons() {
 void giveAllWeapons() {
 	static const int k_set[] = { WEAPON_BASEBALLBAT, WEAPON_DESERT_EAGLE, WEAPON_SPAS12, WEAPON_MP5,
 	                             WEAPON_M4, WEAPON_SNIPERRIFLE, WEAPON_RLAUNCHER, WEAPON_GRENADE,
-	                             WEAPON_SPRAYCAN, WEAPON_CAMERA, WEAPON_DETONATOR, WEAPON_PARACHUTE };
+	                             WEAPON_SPRAYCAN, WEAPON_PARACHUTE };
 	for (int t : k_set) giveWeapon(t, 500);
+	equip(2);   // equip Desert Eagle instead of leaving CJ on Parachute
 }
 
 int weaponTypeAt(int index) {
@@ -364,7 +373,85 @@ void refillSprint() {
 	g.sprint = 100.0f;
 }
 
+// CRestart: authentic GTA SA hospital and police station respawn coordinates
+struct RestartPoint { float x, y, z, heading; };
+static const RestartPoint k_hospitals[] = {
+	{ 1178.0f, -1324.0f, 14.1f, 4.71f },  // All Saints General (Los Santos)
+	{ 2033.0f, -1405.0f, 17.2f, 3.14f },  // County General (Jefferson, LS)
+	{ 1242.0f,   327.0f, 19.8f, 0.0f  },  // Crippen Memorial (Montgomery)
+	{ -2655.0f,  639.0f, 14.5f, 3.14f },  // San Fierro Medical Center
+	{ 1607.0f,  1818.0f, 10.8f, 0.0f  },  // Las Venturas Hospital
+	{ -2201.0f, -2307.0f, 30.6f, 0.0f },  // Angel Pine Medical Center
+	{ -320.0f,  1049.0f, 20.3f, 0.0f  },  // Fort Carson Medical Center
+	{ -1515.0f, 2525.0f, 55.8f, 0.0f  },  // El Quebrados Medical Center
+};
+static const RestartPoint k_police[] = {
+	{ 1553.0f, -1675.0f, 16.2f, 1.57f },  // Pershing Square LSPD
+	{  627.0f,  -571.0f, 17.6f, 0.0f  },  // Dillimore Sheriff
+	{ -1606.0f,  716.0f, 13.9f, 0.0f  },  // SFPD Headquarters
+	{ 2287.0f,  2429.0f, 10.8f, 0.0f  },  // LVPD Headquarters
+	{ -2162.0f, -2386.0f, 30.6f, 0.0f },  // Angel Pine Sheriff
+	{ -211.0f,   978.0f, 19.5f, 0.0f  },  // Fort Carson Sheriff
+	{ -1390.0f, 2639.0f, 56.0f, 0.0f  },  // El Quebrados Sheriff
+};
+
+static const RestartPoint& nearestRestart(bool police) {
+	const RestartPoint* list = police ? k_police : k_hospitals;
+	const int count = police ? (int)(sizeof k_police / sizeof k_police[0])
+	                         : (int)(sizeof k_hospitals / sizeof k_hospitals[0]);
+	int best = 0;
+	float bestD2 = 1e20f;
+	for (int i = 0; i < count; i++) {
+		const float dx = list[i].x - g.x, dy = list[i].y - g.y;
+		const float d2 = dx * dx + dy * dy;
+		if (d2 < bestD2) { bestD2 = d2; best = i; }
+	}
+	return list[best];
+}
+
 static void poseOne(const char* name, bool loop, bool extract, bool restart);
+static void exitSwim();
+
+// CTaskSimpleClimb: probes a low (0.50..1.45 m) or high (1.45..2.65 m) wall ledge ahead of CJ
+static bool tryStartClimb() {
+	if (!physics() || s_carTask != CT_NONE || g.health <= 0.0f) return false;
+	float sn, cs;
+	trig::sincos(g.heading, sn, cs);
+	const float fx = -sn, fy = cs;
+	col::Hit wall{};
+	bool hitWall = false;
+	const float probeHeights[2] = { 0.85f, 1.55f };
+	for (float ph : probeHeights) {
+		const float a[3] = { g.x, g.y, g.z + ph };
+		const float b[3] = { g.x + fx * 1.15f, g.y + fy * 1.15f, g.z + ph };
+		if (col::castSegment(a, b, wall) && fabsf(wall.nz) < 0.45f) {
+			hitWall = true;
+			break;
+		}
+	}
+	if (!hitWall) return false;
+	const float tx = wall.x + fx * 0.45f;
+	const float ty = wall.y + fy * 0.45f;
+	col::Hit top{};
+	if (!col::groundAt(tx, ty, g.z + 2.85f, g.z + 0.45f, top) || top.nz < 0.65f) return false;
+	const float dh = top.z - g.z;
+	if (dh < 0.50f || dh > 2.65f) return false;
+	// Verify headroom above ledge
+	const float ha[3] = { tx, ty, top.z + 0.25f }, hb[3] = { tx, ty, top.z + 1.65f };
+	col::Hit ceil{};
+	if (col::castSegment(ha, hb, ceil)) return false;
+
+	if (s_action == ACT_SWIM) exitSwim();
+	s_climbStart[0] = g.x; s_climbStart[1] = g.y; s_climbStart[2] = g.z;
+	s_climbTarget[0] = tx; s_climbTarget[1] = ty; s_climbTarget[2] = top.z;
+	s_climbHigh = dh > 1.45f;
+	s_climbTicks = 0;
+	s_jumpVX = s_jumpVY = s_jumpVZ = 0.0f;
+	s_stepVX = s_stepVY = 0.0f;
+	s_action = ACT_CLIMB;
+	poseOne(s_climbHigh ? "CLIMB_Pull" : "CLIMB_Stand", false, false, true);
+	return true;
+}
 
 static void enterSwim(float wz) {
 	if (s_action == ACT_SWIM) return;
@@ -423,15 +510,20 @@ void locoDebug(char* buf, int n) {
 	         pedmove::phaseName(s_move), pad::get().pedWalk ? " WALK" : "");
 }
 
-static void nextWeapon() {
+void cycleWeapon(int dir) {
+	const int step = dir < 0 ? -1 : 1;
 	for (int i = 1; i <= NUM_SLOTS; i++) {
-		const int sl = (s_slot + i) % NUM_SLOTS;
-		if (sl == 0 || s_slots[sl].type != WEAPON_UNARMED) {
+		const int sl = (s_slot + i * step + NUM_SLOTS) % NUM_SLOTS;
+		const Slot& s = s_slots[sl];
+		const bool usable = sl == 0 || (s.type != WEAPON_UNARMED && (s.melee || s.total > 0));
+		if (usable) {
 			if (sl != s_slot) equip(sl);
 			return;
 		}
 	}
 }
+
+static void nextWeapon() { cycleWeapon(1); }
 
 static void refillClip() {
 	Slot& s = s_slots[s_slot];
@@ -756,6 +848,7 @@ static void updateAction(bool jumpDown, bool attackDown, bool aiming, bool melee
 	}
 
 	if (jumpDown && !aiming) {
+		if (tryStartClimb()) return;
 		// StartLaunchAnim: the foot that is down picks launch / launch_R
 		// (moving cycle phase + 0.367), and the run/sprint blend sets the
 		// horizontal speed Launch() will give
@@ -834,7 +927,46 @@ static void updateMove() {
 
 	const bool hasMoveInput = pd.walkLR || pd.walkUD;
 
+	if (s_action == ACT_BUSTED) {
+		poseOne("handsup", true, false, false);
+		cj::advance(1);
+		g.speed = 0.0f;
+		return;
+	}
+	if (s_action == ACT_CLIMB) {
+		s_footPhase = -1.0f;
+		s_climbTicks++;
+		cj::advance(1);
+		const int total = s_climbHigh ? 36 : 22;
+		if (s_climbHigh && s_climbTicks == 18) poseOne("CLIMB_Stand", false, false, true);
+		const float t = (float)s_climbTicks / (float)total;
+		if (t >= 1.0f) {
+			g.x = s_climbTarget[0];
+			g.y = s_climbTarget[1];
+			g.z = s_climbTarget[2];
+			s_action = ACT_NONE;
+			pedmove::resume(s_move, hasMoveInput);
+		} else if (s_climbHigh && t < 0.5f) {
+			// Pull up along wall face first
+			const float u = t * 2.0f;
+			g.x = s_climbStart[0] + (s_climbTarget[0] - s_climbStart[0]) * (u * 0.25f);
+			g.y = s_climbStart[1] + (s_climbTarget[1] - s_climbStart[1]) * (u * 0.25f);
+			g.z = s_climbStart[2] + (s_climbTarget[2] - 0.5f - s_climbStart[2]) * u;
+		} else {
+			// Vault / stand onto ledge
+			const float u = s_climbHigh ? (t - 0.5f) * 2.0f : t;
+			const float bx = s_climbHigh ? s_climbStart[0] + (s_climbTarget[0] - s_climbStart[0]) * 0.25f : s_climbStart[0];
+			const float by = s_climbHigh ? s_climbStart[1] + (s_climbTarget[1] - s_climbStart[1]) * 0.25f : s_climbStart[1];
+			const float bz = s_climbHigh ? s_climbTarget[2] - 0.5f : s_climbStart[2];
+			g.x = bx + (s_climbTarget[0] - bx) * u;
+			g.y = by + (s_climbTarget[1] - by) * u;
+			g.z = bz + (s_climbTarget[2] - bz) * u;
+		}
+		g.speed = 1.5f;
+		return;
+	}
 	if (s_action == ACT_SWIM) {
+		if (pd.jumpJustDown && tryStartClimb()) return;
 		g.breath = fminf(g.maxBreath, g.breath + 18.0f * DT);
 		s_footPhase = -1.0f;
 		if (hasMoveInput) {
@@ -893,13 +1025,18 @@ static void updateMove() {
 			// CWeapon::FireInstantHit, reduced: along the aim (a little under the camera
 			// pitch), stopped by the map; vehicles in the way take it (tyres burst)
 			const float pitch = s_camPitch - 0.25f, cp = cosf(pitch);
-			const float a[3] = { g.x, g.y, g.z + 1.25f };
-			float b[3] = { a[0] - sinf(g.heading) * cp * 45.0f, a[1] + cosf(g.heading) * cp * 45.0f, a[2] - sinf(pitch) * 45.0f };
+			const float sn = sinf(g.heading), cs = cosf(g.heading);
+			const float a[3] = { g.x - sn * 0.45f + cs * 0.15f, g.y + cs * 0.45f + sn * 0.15f, g.z + 1.32f };
+			float b[3] = { a[0] - sn * cp * 45.0f, a[1] + cs * cp * 45.0f, a[2] - sinf(pitch) * 45.0f };
 			col::Hit h;
-			if (col::castSegment(a, b, h))
+			bool hitWall = false;
+			if (col::castSegment(a, b, h)) {
+				hitWall = true;
 				for (int k = 0; k < 3; k++) b[k] = a[k] + (b[k] - a[k]) * h.t;
-			peds::bulletHit(a, b, wep.type);   // a ped in the way stops it
-			veh::bulletHit(a, b, 25.0f);
+			}
+			const bool hitPed = peds::bulletHit(a, b, wep.type);   // a ped in the way stops it
+			const bool hitVeh = veh::bulletHit(a, b, 25.0f);
+			weaponmodel::addTracer(a, b, hitWall || hitPed || hitVeh, true);
 			peds::gunShot(g.x, g.y, g.z);      // CEventGunShot
 		}
 	}
@@ -1007,6 +1144,7 @@ static void startFall() {
 
 // After every step: walls, then the feet (the glide lands by itself).
 static void collide() {
+	if (s_action == ACT_CLIMB || s_action == ACT_BUSTED) return;
 	if (physics())
 		for (const float hz : col::PED_SPHERE_Z) col::pushSphere(g.x, g.y, g.z + hz, col::PED_RADIUS);
 	// hit by a moving vehicle: knocked back and hurt (CPed::KillPedWithCar, reduced)
@@ -1476,7 +1614,24 @@ void takeDamage(float damage) {
 	if (g.health < 0.0f) g.health = 0.0f;
 }
 
-bool isDown() { return s_action == ACT_DOWN || s_action == ACT_GETUP || s_action == ACT_DEAD; }
+bool isDown() { return s_action == ACT_DOWN || s_action == ACT_GETUP || s_action == ACT_DEAD || s_action == ACT_BUSTED; }
+bool isBusted() { return s_action == ACT_BUSTED; }
+bool isClimbing() { return s_action == ACT_CLIMB; }
+bool isSwimming() { return s_action == ACT_SWIM; }
+
+void bust() {
+	if (s_action == ACT_BUSTED || s_action == ACT_DEAD || g.health <= 0.0f) return;
+	if (s_carTask != CT_NONE) endCarTask(true);
+	if (s_action == ACT_SWIM) exitSwim();
+	s_bustedStars = g.wantedLevel > 0 ? g.wantedLevel : 1;
+	s_bustedT = 0.0f;
+	s_action = ACT_BUSTED;
+	s_jumpVX = s_jumpVY = s_jumpVZ = 0.0f;
+	pedmove::suspend(s_move);
+	poseOne("handsup", true, false, true);
+	chud::showBanner(chud::BANNER_BUSTED, "BUSTED", nullptr, 0, 0, 210);
+	hud::log("busted (stars=%d)", s_bustedStars);
+}
 
 static float relHeading(float fx, float fy) {
 	return wrap(atan2f(-(fx - g.x), fy - g.y) - g.heading);   // 0 = in front, > 0 on the left
@@ -1696,20 +1851,45 @@ void update() {
 			pad::consumeEdges();
 		}
 	}
-	// WASTED, reduced: a few seconds, then back to the Grove Street spawn
+	// WASTED -> nearest hospital respawn; BUSTED -> nearest police station respawn (CRestart)
 	if (g.health <= 0.0f) {
 		if (s_carTask != CT_NONE) endCarTask(true);
 		// shot / starved / blown up on foot: CTaskComplexDie (a fall finishes first)
-		if (s_action != ACT_DEAD && s_action != ACT_GLIDE) dieNow(0.0f);
+		if (s_action != ACT_DEAD && s_action != ACT_GLIDE) {
+			dieNow(0.0f);
+			chud::showBanner(chud::BANNER_WASTED, "WASTED", nullptr, 0, 0, 210);
+		}
 		if ((s_wastedT += (float)dv / 60.0f) > 3.0f) {
-			hud::log("wasted");
+			const RestartPoint& hosp = nearestRestart(false);
+			hud::log("wasted -> hospital %.0f,%.0f", hosp.x, hosp.y);
 			s_wastedT = 0.0f;
-			respawn();
+			if (g.money >= 100) g.money -= 100; else g.money = 0;
+			setClock((g_clockH + 12) % 24, g_clockM);
+			world::setArea(0);
+			teleport(hosp.x, hosp.y, hosp.z, hosp.heading);
 			g.health = g.maxHealth;
 			setWantedLevel(0);
+			chud::clearBanner();
+		}
+	} else if (s_action == ACT_BUSTED) {
+		s_wastedT = 0.0f;
+		if ((s_bustedT += (float)dv / 60.0f) > 3.0f) {
+			const RestartPoint& pol = nearestRestart(true);
+			const int fine = s_bustedStars * 100;
+			hud::log("busted -> police %.0f,%.0f (-$%d)", pol.x, pol.y, fine);
+			s_bustedT = 0.0f;
+			g.money = g.money >= fine ? g.money - fine : 0;
+			clearWeapons();
+			setClock((g_clockH + 12) % 24, g_clockM);
+			world::setArea(0);
+			teleport(pol.x, pol.y, pol.z, pol.heading);
+			g.health = g.maxHealth;
+			setWantedLevel(0);
+			chud::clearBanner();
 		}
 	} else {
 		s_wastedT = 0.0f;
+		s_bustedT = 0.0f;
 	}
 	// render reference height: follows the feet, smoothed (stairs, jumps)
 	s_viewZ = fabsf(g.z - s_viewZ) > 4.0f ? g.z : s_viewZ + (g.z - s_viewZ) * 0.25f;

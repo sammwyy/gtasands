@@ -18,6 +18,7 @@
 #include "game/player.h"
 #include "game/vehicle.h"
 #include "game/vehiclemodel.h"
+#include "game/weaponmodel.h"
 #include "game/weather.h"
 #include "hud/hud.h"
 #include "mem/pool.h"
@@ -745,15 +746,26 @@ static float avoid(Ped& p, float want, int dt) {
 
 static void fireAt(Ped& p, float tx, float ty, float tz, float d) {
 	aeweapon::fire(p.weapon, p.x, p.y, p.z + 1.2f);
+	const float a[3] = { p.x, p.y, p.z + 1.3f };
+	float b[3] = { tx, ty, tz + 1.1f };
 	// CWeapon::FireInstantHit for a ped: worse with distance, blocked by the map
 	float chance = 0.75f - d * 0.025f;
 	chance = chance < 0.15f ? 0.15f : chance > 0.7f ? 0.7f : chance;
-	if (frand() > chance) return;
-	if (p.near && col::available()) {
-		const float a[3] = { p.x, p.y, p.z + 1.3f }, b[3] = { tx, ty, tz + 1.1f };
-		col::Hit h;
-		if (col::castSegment(a, b, h)) return;
+	if (frand() > chance) {
+		b[0] += (frand() - 0.5f) * 1.4f;
+		b[1] += (frand() - 0.5f) * 1.4f;
+		weaponmodel::addTracer(a, b, false, true);
+		return;
 	}
+	if (p.near && col::available()) {
+		col::Hit h;
+		if (col::castSegment(a, b, h)) {
+			for (int k = 0; k < 3; k++) b[k] = a[k] + (b[k] - a[k]) * h.t;
+			weaponmodel::addTracer(a, b, true, true);
+			return;
+		}
+	}
+	weaponmodel::addTracer(a, b, true, true);
 	const float dmg = p.weapon == player::WEAPON_MICRO_UZI || p.weapon == player::WEAPON_TEC9 ? 5.0f
 	                  : p.weapon == player::WEAPON_DESERT_EAGLE ? 14.0f : p.weapon == player::WEAPON_AK47 ? 9.0f : 8.0f;
 	damageTarget(p, dmg, DMG_BULLET);
@@ -833,6 +845,27 @@ static void taskStep(Ped& p, int dt) {
 		float tx, ty, tz;
 		if (!targetPos(p, tx, ty, tz) || (p.target == TARGET_PLAYER && !hatesPlayer(p) && isCop(p))) { resumeWander(p); break; }
 		const float dx = tx - p.x, dy = ty - p.y, d = hw_sqrtf(dx * dx + dy * dy);
+		// CTaskSimpleArrestPed: cop holds ARRESTgun while player is busted, or busts CJ when close and slow/down
+		if (isCop(p) && p.target == TARGET_PLAYER) {
+			if (player::isBusted()) {
+				locomote(p, headingTo(dx, dy), 0.0f, false, dt);
+				oneShot(p, "ARRESTgun", true, false, dt);
+				break;
+			}
+			static int s_bustTicks;
+			const bool slowOrDown = player::isDown() || player::g.speed < 2.2f;
+			if (d < 2.4f && slowOrDown && player::g.health > 0.0f) {
+				s_bustTicks += dt;
+				locomote(p, headingTo(dx, dy), 0.0f, false, dt);
+				oneShot(p, "ARRESTgun", true, false, dt);
+				if (s_bustTicks >= (player::isDown() ? 25 : 75)) {
+					s_bustTicks = 0;
+					player::bust();
+				}
+				break;
+			}
+			if (s_bustTicks > 0 && d > 3.5f) s_bustTicks = 0;
+		}
 		// CTaskComplexSeekEntity gives up after 50 s; a target that stays out
 		// of sight (outrun, around a corner) is lost, and the hate event is not
 		// raised again for a while so CJ can get away
@@ -849,7 +882,9 @@ static void taskStep(Ped& p, int dt) {
 		} else if (d > 40.0f || (p.t > 900 && d > 25.0f)) { resumeWander(p); break; }
 		const bool targetInCar = p.target == TARGET_PLAYER && player::g.inVehicle;
 		const float want = headingTo(dx, dy);
-		if (p.weapon >= player::WEAPON_PISTOL) {
+		// At 1 wanted star cops prefer closing in to arrest/melee rather than shooting on sight
+		const bool copUseGun = !isCop(p) || player::g.wantedLevel >= 2;
+		if (p.weapon >= player::WEAPON_PISTOL && copUseGun) {
 			if (d > 18.0f) { locomote(p, want, 2.0f, false, dt); break; }
 			pedmove::turn(p.heading, want, DT * (float)dt, true);
 			oneShot(p, "Gun_stand", true, false, dt);

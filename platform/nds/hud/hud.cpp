@@ -31,6 +31,7 @@
 #include "game/player.h"
 #include "game/missions.h"
 #include "game/scm_host.h"
+#include "game/weaponmodel.h"
 #include "game/world.h"
 #include "platform/save.h"
 #include "game/vehicle.h"
@@ -630,6 +631,81 @@ static void detailTest(int f) {
 }
 #endif
 
+#if defined(GTASADS_DEBUG) && defined(GTASADS_COREGAMEPLAYTEST)
+static void coreGameplayTest(int f) {
+	static FILE* out;
+	if (f == 1) cutscene::stop();
+	if (f == 115) {
+		out = fopen("fat:/gtasads_coretest.txt", "w");
+		// 1. Test giveAllWeapons + clean cycling across all slots
+		player::giveAllWeapons();
+		if (out) fprintf(out, "giveAll: initType=%d loaded=%d\n", player::g.weaponType, weaponmodel::loadedWeapon());
+		for (int i = 0; i < 11; i++) {
+			player::cycleWeapon(1);
+			if (out) fprintf(out, "  slot[%d]: type=%d txd=%s icon=%s total=%d\n",
+			                 i, player::g.weaponType,
+			                 player::g.weapon.txd ? player::g.weapon.txd : "fist",
+			                 player::g.weapon.icon ? player::g.weapon.icon : "fist",
+			                 player::g.weapon.total);
+		}
+		// Equip M4 and fire toward street
+		player::giveWeapon(player::WEAPON_M4, 200);
+		player::debugSetView(1.57f, 0.15f);
+	}
+	if (f == 130) input::debugHold(KEY_R | KEY_A);
+	if (f == 134) {
+		// Orbit camera slightly to the side so both the 3D M4 in CJ's hand and the bullet tracer are clearly visible
+		player::debugSetView(0.45f, 0.15f);
+	}
+	if (f == 135) {
+		if (out) fprintf(out, "fire: type=%d loaded=%d tracers=%d\n",
+		                 player::g.weaponType, weaponmodel::loadedWeapon(), weaponmodel::activeTracers());
+		video::requestCapture("fat:/gtasads_core_gun.dscr");
+	}
+	if (f == 138) {
+		input::debugHold(0);
+		// 2. Test MISSION PASSED! banner + jingle via SCM VM opcodes
+		static const uint8_t k_pass[] = {
+			0xE3, 0x01, 0x09, 'M','_','P','A','S','S',0,0, 0x05, 0xF4, 0x01, 0x05, 0x88, 0x13, 0x04, 1, // PRINT_WITH_NUMBER_BIG "M_PASS" 500 5000 1
+			0x94, 0x03, 0x04, 1,                                                                       // PLAY_MISSION_PASSED_TUNE 1
+			0x4E, 0x00                                                                                 // TERMINATE_THIS_SCRIPT
+		};
+		scm::Vm vm;
+		vm.setHost(&scm_host::host());
+		if (vm.openBuffer(k_pass, sizeof k_pass, 128, false) && vm.startThread(0, 0, "pass") >= 0) vm.update(16, 32);
+		vm.shutdown();
+		if (out) fprintf(out, "missionPassed: banner=%d\n", chud::bannerActive() ? 1 : 0);
+	}
+	if (f == 150) {
+		// 3. Test BUSTED -> nearest police station (Pershing Square LSPD 1553, -1675)
+		player::g.money = 1000;
+		player::setWantedLevel(2);
+		player::bust();
+		if (out) fprintf(out, "bustedStart: busted=%d anim=%s banner=%d stars=%d\n",
+		                 player::isBusted() ? 1 : 0, cj::animName(), chud::bannerActive() ? 1 : 0, player::g.wantedLevel);
+	}
+	if (f == 255) {
+		if (out) fprintf(out, "bustedEnd: pos=%.1f,%.1f,%.1f money=%d stars=%d wep=%d\n",
+		                 player::g.x, player::g.y, player::g.z, player::g.money,
+		                 player::g.wantedLevel, player::g.weaponType);
+		// 4. Test WASTED -> nearest hospital (All Saints General 1178, -1324)
+		player::g.health = 0.0f;
+	}
+	if (f == 265) {
+		if (out) fprintf(out, "wastedStart: hp=%.0f anim=%s banner=%d\n",
+		                 player::g.health, cj::animName(), chud::bannerActive() ? 1 : 0);
+	}
+	if (f == 365) {
+		if (out) {
+			fprintf(out, "wastedEnd: pos=%.1f,%.1f,%.1f hp=%.0f money=%d heapok=%d\n",
+			        player::g.x, player::g.y, player::g.z, player::g.health, player::g.money, (int)mem::check());
+			fclose(out);
+			out = nullptr;
+		}
+	}
+}
+#endif
+
 #if defined(GTASADS_DEBUG) && defined(GTASADS_SWIMSAVETEST)
 static void swimSaveTest(int f) {
 	static FILE* out;
@@ -913,6 +989,9 @@ void draw() {
 #endif
 #ifdef GTASADS_SWIMSAVETEST
 			swimSaveTest(s_gameFrames);
+#endif
+#ifdef GTASADS_COREGAMEPLAYTEST
+			coreGameplayTest(s_gameFrames);
 #endif
 			// headless screenshots (tools/dsshot.mjs): one per compass direction
 			// (shot0 at the marker frame, then turn, give streaming 60 frames,

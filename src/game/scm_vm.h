@@ -169,6 +169,8 @@ struct Host {
 	virtual void clearCutscene() {}
 	virtual void loadMissionText(const char* table) { (void)table; }
 	virtual void printText(const char* key, int durationMs, int style) { (void)key; (void)durationMs; (void)style; }
+	virtual void printBigNumber(const char* key, int number, int durationMs, int style) { (void)key; (void)number; (void)durationMs; (void)style; }
+	virtual void playMissionPassedTune(int tuneId) { (void)tuneId; }
 	virtual void clearPrints() {}
 	virtual int addBlipForCoord(float x, float y, float z, int sprite) { (void)x; (void)y; (void)z; (void)sprite; return 0; }
 	virtual int addBlipForCar(int carHandle) { (void)carHandle; return 0; }

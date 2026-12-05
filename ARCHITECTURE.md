@@ -158,7 +158,8 @@ not the shared world contract; world loading/rendering still need separation.
 | `platform/nds/render/gxlist.*` | packed GX display list builder + DMA `callList` |
 | `platform/nds/render/sprite2d.*` | 2D quads on the 3D engine (frontend, loading screen), virtual 640x480 |
 | `platform/nds/render/overlay.*` | debug geometry on top of everything with a 1-px dark outline (skeleton, collision), section 6c |
-| `game/player.*` | player state snapshot + CClock + controls glue, chase camera, weapons, jump/fight |
+| `game/player.*` | player state snapshot + CClock + controls glue, chase camera, weapon cycling, jump/fight/swim/wall-climb (`CLIMB_Pull`/`CLIMB_Stand`), `CWanted` + `BUSTED`/`WASTED` nearest hospital & police station respawns (`CRestart`) |
+| `game/weaponmodel.*` | streamed 3D equipped weapon model (`gta3.dspk`) attached to CJ's `BONE_R_HAND` plus visible 3D bullet tracer ribbons, muzzle flashes and impact sparks |
 | `game/pedmove.*` | locomotion (PlayerControlZelda, SetRealMoveAnim-style blends), reusable for AI |
 | `game/pedmove_core.*` | hardware-independent heading, movement blend and turn shared by PC/NDS |
 | `game/pad.*` | CPad-lite (PC keyboard mode mapping) |

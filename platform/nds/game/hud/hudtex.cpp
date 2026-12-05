@@ -1,6 +1,7 @@
 #include "game/hud/hudtex.h"
 
 #include <string.h>
+#include <strings.h>
 
 #include "mem/mem.h"
 
@@ -11,7 +12,7 @@ const ds::TexHeader* find(const void* dtxd, const char* name) {
 	if (!dtxd || th->magic != DS_FOURCC('D', 'T', 'X', 'D')) return nullptr;
 	const ds::TxdEntry* e = (const ds::TxdEntry*)((const u8*)dtxd + sizeof(ds::TxdHeader));
 	for (int i = 0; i < th->count; i++, e++)
-		if (!strcmp(e->name, name))
+		if (!strcasecmp(e->name, name))
 			return (const ds::TexHeader*)((const u8*)dtxd + e->offset);
 	return nullptr;
 }

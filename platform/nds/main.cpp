@@ -17,6 +17,7 @@
 #include "game/timecycle.h"
 #include "game/vehicle.h"
 #include "game/vehiclemodel.h"
+#include "game/weaponmodel.h"
 #include "game/weather.h"
 #include "game/world.h"
 #include "game/menu/menu.h"
@@ -200,6 +201,7 @@ int main() {
 				if (!scene) {
 					missions::update();
 					scm_host::update();
+					weaponmodel::update();
 				}
 				weather::update(player::g.x, player::g.y, player::g.z);     // CWeather::Update
 				timecycle::update(player::g.x, player::g.y, player::g.z);   // CTimeCycle::Update

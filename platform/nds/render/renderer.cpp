@@ -14,6 +14,7 @@
 #include "game/timecycle.h"
 #include "game/trig.h"
 #include "game/vehicle.h"
+#include "game/weaponmodel.h"
 #include "game/weather.h"
 #include "game/world.h"
 #include "platform/video.h"
@@ -150,6 +151,7 @@ void draw() {
 	world::draw({ px + elx, py + ely, vz + eyeH, yaw, pitch, px, py, vz, pedReserve });
 	// peds after the vehicles (their own polygon budget, nearest first)
 	if (world::area() == 0) peds::draw(pedView);
+	weaponmodel::drawEffects(px, py, vz, yaw, pitch);
 	entryexits::drawMarker(px, py, vz);
 
 	if (dbg::opts.ground || !world::ready()) {

@@ -3,10 +3,13 @@
 #include <math.h>
 #include <string.h>
 
+#include "audio/aestream.h"
 #include "game/collision.h"
 #include "game/cutscene.h"
+#include "game/hud/chud.h"
 #include "game/hud/radar.h"
 #include "game/player.h"
+#include "game/sfx.h"
 #include "game/vehicle.h"
 #include "game/vehicledata.h"
 #include "game/world.h"
@@ -50,6 +53,13 @@ static bool save() {
 }
 
 bool saveNow() { return save(); }
+
+static void celebratePassed(const char* sub, int cash, int respect) {
+	if (cash > 0) player::g.money += cash;
+	chud::showBanner(chud::BANNER_MISSION_PASSED, "MISSION PASSED!", sub, cash, respect, 300);
+	// Play iconic Mission Passed jingle (aa.dsst track 1) or fallback SFX
+	if (!aestream::play(1, 0.0f, false, false)) sfx::select_();
+}
 
 static void target() {
 	if (!s_ready || s_failed || s_warping || s_passed == 2) {
@@ -211,6 +221,7 @@ void update() {
 		}
 		s_passed = 1;
 		clearBike();
+		celebratePassed("IN THE BEGINNING", 0, 1);
 		save();
 		hud::log("SCM INTRO completed; Big Smoke at CJ's house");
 		target();
@@ -247,6 +258,7 @@ void update() {
 			s_active = false;
 			s_objective = 0;
 			player::setWantedLevel(0);
+			celebratePassed("BIG SMOKE", 250, 1);
 			clearBike();
 			save();
 			hud::log("SCM INTRO1 passed: CJ's house unlocked");
