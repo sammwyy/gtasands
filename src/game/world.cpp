@@ -154,7 +154,7 @@ static int s_doorSign;
 
 // Nearby HD geometry wins polygon RAM over distant LODs and large skyline
 // models; last frame's drawn set gets a smaller bonus to suppress toggling.
-struct Vis { const Inst* inst; uint16_t slot; uint8_t wasDrawn, inside; int32_t key; };
+struct Vis { const Inst* inst; uint16_t slot; uint8_t wasDrawn, inside, tier; int32_t key; };
 static Vis* s_vis;
 static int s_numVis;
 
@@ -375,14 +375,16 @@ static void freeSlot(Slot& s) {
 	s = {};
 }
 
-// Oldest READY/FAILED slot not drawn this or last frame, or -1.
+// Oldest READY/FAILED slot not drawn this or last frame (breaking ties by farthest from CJ), or -1.
 static int lruSlot() {
 	int best = -1;
 	for (int i = 0; i < WORLD_MODEL_SLOTS; i++) {
 		const Slot& s = s_slots[i];
-		if ((s.state == SLOT_READY || s.state == SLOT_FAILED) && s.lastUse + 1 < s_frame &&
-		    (best < 0 || s.lastUse < s_slots[best].lastUse))
-			best = i;
+		if ((s.state == SLOT_READY || s.state == SLOT_FAILED) && s.lastUse + 1 < s_frame) {
+			if (best < 0 || s.lastUse < s_slots[best].lastUse ||
+			    (s.lastUse == s_slots[best].lastUse && s.priority > s_slots[best].priority))
+				best = i;
+		}
 	}
 	return best;
 }
@@ -1035,28 +1037,30 @@ static void scan(const Cam& c) {
 			}
 			if (near < 64 * 16 && s.state != SLOT_FAILED) s.lastUse = s_frame;
 			if ((s.state == SLOT_READING || s.state == SLOT_LOADING) && near < s.priority) s.priority = near;
+			if (s.state == SLOT_READY) s.priority = near;
 			if (s.state != SLOT_READY || !c.frustum) continue;
 			// Surface distance keeps wide ground and nearby houses ahead of
 			// huge models behind them. The distance bands keep the foreground
 			// ahead even when a distant object was drawn in the last frame.
 			const uint8_t was = wasDrawn(&in);
 			if (was) s.lastUse = s_frame;
-			const int tier = near < (was ? 40 : 32) * 16 ? 3 :
-			                 near < (was ? 88 : 80) * 16 ? 2 :
-			                 near < (was ? 128 : 120) * 16 ? 1 : 0;
+			const uint8_t tier = near < (was ? 40 : 32) * 16 ? 3 :
+			                     near < (was ? 88 : 80) * 16 ? 2 :
+			                     near < (was ? 128 : 120) * 16 ? 1 : 0;
 			const int32_t apparent = (visRad << 10) / (near + 64);
 			const int32_t distance = near < c.view ? c.view - near : 0;
-			const int32_t key = tier * 16384 + (was ? 1024 : 0) +
+			const int32_t distClamped = distance < 8000 ? distance : 8000;
+			const int32_t key = (int32_t)tier * 32768 + (was ? 1024 : 0) +
 			                    ((in.lodSwitch & 0x8000) ? 0 : 256) +
-			                    distance * 3 + (apparent < 1024 ? apparent : 1023);
+			                    distClamped * 3 + (apparent < 1024 ? apparent : 1023);
 			const uint8_t inside = near == 0 ? 1 : 0;
 			if (s_numVis < WORLD_VISIBLE_MAX) {
-				s_vis[s_numVis++] = { &in, si, was, inside, key };
+				s_vis[s_numVis++] = { &in, si, was, inside, tier, key };
 			} else {
 				int smallest = 0;
 				for (int j = 1; j < s_numVis; j++)
 					if (s_vis[j].key < s_vis[smallest].key) smallest = j;
-				if (key > s_vis[smallest].key) s_vis[smallest] = { &in, si, was, inside, key };
+				if (key > s_vis[smallest].key) s_vis[smallest] = { &in, si, was, inside, tier, key };
 			}
 		}
 	}
@@ -1429,11 +1433,11 @@ bool releaseRam(uint32_t bytes) {
 	while (mem::stats(mem::REGION_STREAM).largestFree < bytes + 64) {
 		int slot = lruSlot();   // prefer undrawn slots first
 		if (slot < 0) {
-			// Fallback: evict the largest ready map display list so critical vehicle/ped allocations never OOM
-			uint32_t bestBytes = 0;
+			// Fallback: evict the FARTHEST ready map slot (largest s.priority), never close HD buildings/streets!
+			int32_t farthest = -1;
 			for (int i = 0; i < WORLD_MODEL_SLOTS; i++) {
-				if (s_slots[i].state == SLOT_READY && s_slots[i].listBytes > bestBytes) {
-					bestBytes = s_slots[i].listBytes;
+				if (s_slots[i].state == SLOT_READY && s_slots[i].priority > farthest) {
+					farthest = s_slots[i].priority;
 					slot = i;
 				}
 			}
@@ -1489,7 +1493,7 @@ void draw(const DrawView& v) {
 	int tierStart = 0;
 	for (int tier = 3; tier >= 0 && tierStart < s_numVis; tier--) {
 		int tierEnd = tierStart;
-		while (tierEnd < s_numVis && (s_vis[tierEnd].key >> 14) == tier) tierEnd++;
+		while (tierEnd < s_numVis && s_vis[tierEnd].tier >= tier) tierEnd++;
 		if (tierEnd == tierStart) continue;
 		for (int pass = 0; pass < 2; pass++)
 		for (int i = tierStart; i < tierEnd; i++) {
