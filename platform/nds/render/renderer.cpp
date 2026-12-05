@@ -182,6 +182,8 @@ void draw() {
 	}
 
 	if (!sniperZoom) {
+		if (!inCutscene && !player::g.inVehicle && !player::isParachuting() && !player::isSwimming())
+			weaponmodel::drawShadow(0.0f, player::g.z - vz, 0.0f, 0.48f, 0.48f, player::g.heading);
 		if (player::isParachuting()) weaponmodel::drawParachute(0.0f, 0.0f, 0.0f, player::g.heading);
 	}
 	if (world::area() == 0) sky::drawWeatherFx(view);

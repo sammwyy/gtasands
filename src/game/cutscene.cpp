@@ -78,9 +78,18 @@ struct CarActor {
 	const char* animation;
 	int id = -1;
 	animstore::Clip* clip = nullptr;
+	bool hasPrev = false;
+	float prevPos[3] = {};
+};
+struct AttachBinding {
+	int8_t propSlot;
+	int8_t parentSlot;
+	int16_t boneId;
 };
 static CarActor s_cars[2];
 static uint8_t s_numCars;
+static AttachBinding s_attach[8];
+static uint8_t s_numAttach;
 static int s_carStage;
 static uint32_t s_carWaitAt;
 
@@ -99,10 +108,16 @@ static void positionCar(CarActor& car, uint32_t time) {
 	const float right[3] = { m[0] / 4096.0f, m[1] / 4096.0f, m[2] / 4096.0f };
 	const float fwd[3] = { m[3] / 4096.0f, m[4] / 4096.0f, m[5] / 4096.0f };
 	const float up[3] = { m[6] / 4096.0f, m[7] / 4096.0f, m[8] / 4096.0f };
-	veh::positionCutscene(car.id, s_offset[0] + pos[0] / 4096.0f,
-	                      s_offset[1] + pos[1] / 4096.0f,
-	                      s_offset[2] + OBJ_Z_OFFSET + pos[2] / 4096.0f,
-	                      right, fwd, up);
+	const float wx = s_offset[0] + pos[0] / 4096.0f;
+	const float wy = s_offset[1] + pos[1] / 4096.0f;
+	const float wz = s_offset[2] + OBJ_Z_OFFSET + pos[2] / 4096.0f;
+	if (car.hasPrev) {
+		const float ds = (wx - car.prevPos[0]) * fwd[0] + (wy - car.prevPos[1]) * fwd[1] + (wz - car.prevPos[2]) * fwd[2];
+		veh::advanceCutsceneWheels(car.id, ds);
+	}
+	car.prevPos[0] = wx; car.prevPos[1] = wy; car.prevPos[2] = wz;
+	car.hasPrev = true;
+	veh::positionCutscene(car.id, wx, wy, wz, right, fwd, up);
 }
 
 static void releaseCars() {
@@ -111,9 +126,11 @@ static void releaseCars() {
 		animstore::release(car.clip);
 		car.id = -1;
 		car.clip = nullptr;
+		car.hasPrev = false;
 	}
 	s_carStage = 0;
 	s_numCars = 0;
+	s_numAttach = 0;
 }
 
 static void releaseActors() {
@@ -377,11 +394,14 @@ bool preloadOriginal(const char* name) {
 	FILE* f = fopen(path, "rb");
 	bool offset = false;
 	bool inText = false;
+	bool inAttach = false;
+	s_numAttach = 0;
 	while (f && fgets(line, sizeof line, f)) {
 		if (sscanf(line, "offset %f %f %f", &s_offset[0], &s_offset[1], &s_offset[2]) == 3)
 			offset = true;
-		if (!strncmp(line, "text", 4)) inText = true;
-		else if (inText && !strncmp(line, "end", 3)) inText = false;
+		if (!strncmp(line, "text", 4)) { inText = true; inAttach = false; }
+		else if (!strncmp(line, "attach", 6)) { inAttach = true; inText = false; }
+		else if ((inText || inAttach) && !strncmp(line, "end", 3)) { inText = false; inAttach = false; }
 		else if (inText && s_subCount < 32) {
 			unsigned from, duration;
 			char key[16];
@@ -391,6 +411,11 @@ bool preloadOriginal(const char* name) {
 				sub.from = (uint16_t)(from * 60 / 1000);
 				sub.to = (uint16_t)((from + duration) * 60 / 1000);
 				snprintf(sub.key, sizeof sub.key, "%s", key);
+			}
+		} else if (inAttach && s_numAttach < 8) {
+			int propId = -1, parentId = -1, boneId = 0;
+			if (sscanf(line, "%d, %d, %d", &propId, &parentId, &boneId) == 3 && propId >= 0 && parentId >= 0) {
+				s_attach[s_numAttach++] = { (int8_t)propId, (int8_t)parentId, (int16_t)boneId };
 			}
 		}
 	}
@@ -559,7 +584,8 @@ void drawActors(float x, float y, float z) {
 	const float dirLength = sqrtf(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
 	const float coneTan = tanf(fovY * (0.5f * 3.14159265f / 180.0f)) * (256.0f / 192.0f) * 1.15f;
 	MATRIX_STORE = pedmodel::SLOT_VIEW;
-	for (Actor& a : s_actors) {
+	for (int ai = 0; ai < s_numActors; ai++) {
+		Actor& a = s_actors[ai];
 		const pedmodel::Model* m = pedmodel::get(a.handle);
 		if (!a.clip || !m || !pedmodel::ready(a.handle)) continue;
 		s32 root[3];
@@ -583,6 +609,22 @@ void drawActors(float x, float y, float z) {
 		MATRIX_RESTORE = pedmodel::SLOT_VIEW;
 		glTranslatef(s_offset[0] - x, s_offset[2] + OBJ_Z_OFFSET - z, -(s_offset[1] - y));
 		glRotatef(-90.0f, 1.0f, 0.0f, 0.0f);
+		// Apply .cut `attach` prop-to-bone binding if this actor/prop attaches to an evaluated parent bone
+		for (int bi = 0; bi < s_numAttach; bi++) {
+			const AttachBinding& ab = s_attach[bi];
+			if (ab.propSlot == ai && ab.parentSlot >= 0 && ab.parentSlot < ai) {
+				const pedmodel::Model* pm = pedmodel::get(s_actors[ab.parentSlot].handle);
+				if (pm && pm->skel) {
+					for (int b = 0; b < pm->skel->numBones; b++) {
+						if (pm->skel->nodes[b].boneId == ab.boneId) {
+							glMultMatrix4x3((const m4x3*)(s_actors[ab.parentSlot].world + b * 12));
+							break;
+						}
+					}
+				}
+				break;
+			}
+		}
 		MATRIX_STORE = pedmodel::SLOT_ENTITY;
 		pedmodel::draw(*m, a.world);
 	}

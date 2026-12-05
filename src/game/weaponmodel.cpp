@@ -106,7 +106,7 @@ struct FirePool {
 struct Puff {
 	float pos[3], vel[3];
 	uint8_t life;
-	bool flame;
+	uint8_t kind; // 0 = spray, 1 = flame, 2 = blood, 3 = water splash
 };
 struct LockInfo {
 	bool active;
@@ -119,6 +119,8 @@ static Blast s_blasts[MAX_BLASTS];
 static FirePool s_fires[MAX_FIRES];
 static Puff s_puffs[MAX_PUFFS];
 static LockInfo s_lock;
+static u32* s_npcGunList;
+static bool s_npcGunTried;
 
 static const char* modelNameFor(int type) {
 	for (const Entry& e : k_models)
@@ -257,6 +259,9 @@ void init() { shutdown(); }
 
 void shutdown() {
 	freeCurrent();
+	mem::free(s_npcGunList);
+	s_npcGunList = nullptr;
+	s_npcGunTried = false;
 	s_wantType = player::WEAPON_UNARMED;
 	memset(s_tracers, 0, sizeof s_tracers);
 	memset(s_proj, 0, sizeof s_proj);
@@ -285,6 +290,99 @@ void drawInHand() {
 	glBindTexture(GL_TEXTURE_2D, s_numTex > 0 && s_tex[0] ? s_tex[0]->id : 0);
 	gx::callList(s_list);
 	glBindTexture(GL_TEXTURE_2D, 0);
+}
+
+void drawNpcGun() {
+	if (!s_npcGunList && !s_npcGunTried && streaming::g_models.isOpen()) {
+		s_npcGunTried = true;
+		ds::PackEntry de;
+		if (streaming::g_models.find("colt45.dff", de)) {
+			mem::Scratch scratch;
+			void* blob = scratch.alloc(de.size);
+			if (blob && streaming::g_models.read(de.offset, blob, de.size)) {
+				if (mdl::Model* m = mdl::load(blob)) {
+					const u32 cap = 1024;
+					u32* buf = (u32*)scratch.alloc(cap * 4);
+					if (buf) {
+						gx::ListBuilder dl(buf, cap);
+						for (int g = 0; g < m->numGeoms; g++) {
+							const mdl::Geometry& geo = m->geoms[g];
+							const int nv = geo.h->numVerts;
+							for (int mi = 0; mi < geo.h->numMaterials; mi++) {
+								const ds::GeometryMaterial& mat = geo.mats[mi];
+								if (strstr(mat.texture, "muzzle")) continue;
+								dl.cmd(gx::CMD_POLYGON_ATTR, POLY_ALPHA(31) | POLY_CULL_NONE | POLY_FOG);
+								dl.cmd(gx::CMD_COLOR, RGB15(7, 7, 8));
+								dl.cmd(gx::CMD_BEGIN_VTXS, GL_TRIANGLES);
+								for (uint32_t i = mat.firstIndex; i < mat.firstIndex + mat.numIndices; i++) {
+									const int v = geo.idx[i] < nv ? geo.idx[i] : 0;
+									const s32 x = posAt(geo, v, 0), y = posAt(geo, v, 1), z = posAt(geo, v, 2);
+									dl.cmd(gx::CMD_VTX_16, (u32)(u16)(s16)x | ((u32)(u16)(s16)y << 16), (u32)(u16)(s16)z);
+								}
+							}
+						}
+						const u32 n = dl.finish();
+						if (n) {
+							s_npcGunList = (u32*)mem::alloc(n * 4, mem::TAG_MODEL);
+							if (s_npcGunList) {
+								memcpy(s_npcGunList, buf, n * 4);
+								gx::flushList(s_npcGunList);
+							}
+						}
+					}
+					mdl::free(m);
+				}
+			}
+		}
+	}
+	if (!s_npcGunList) return;
+	glBindTexture(GL_TEXTURE_2D, 0);
+	gx::callList(s_npcGunList);
+}
+
+void drawShadow(float x, float y, float z, float halfW, float halfL, float headingRad) {
+	const tex::Texture* t = sky::glowTexture();
+	if (!t) return;
+	const float sn = sinf(headingRad), cs = cosf(headingRad);
+	// Right = (cs, 0, -sn), Fwd = (-sn, 0, -cs) in GL coords
+	const float rx = cs * halfW, rz = -sn * halfW;
+	const float fx = -sn * halfL, fz = -cs * halfL;
+	glPushMatrix();
+	glTranslatef(x, y + 0.04f, z);
+	glScalef(4.0f, 4.0f, 4.0f);
+	glPolyFmt(POLY_ALPHA(11) | POLY_CULL_NONE | POLY_ID(52) | POLY_FOG);
+	glBindTexture(GL_TEXTURE_2D, t->id);
+	glColor(RGB15(0, 0, 0));
+	const t16 tw = inttot16(t->w), th = inttot16(t->h);
+	static const s8 k[4][2] = { { -1, -1 }, { 1, -1 }, { 1, 1 }, { -1, 1 } };
+	glBegin(GL_QUADS);
+	for (int i = 0; i < 4; i++) {
+		const float vx = (rx * k[i][0] + fx * k[i][1]) * 0.25f;
+		const float vz = (rz * k[i][0] + fz * k[i][1]) * 0.25f;
+		glTexCoord2t16(k[i][0] > 0 ? tw : 0, k[i][1] > 0 ? 0 : th);
+		glVertex3v16(floattov16(vx), 0, floattov16(vz));
+	}
+	glEnd();
+	glBindTexture(GL_TEXTURE_2D, 0);
+	glPopMatrix(1);
+}
+
+void addBlood(float x, float y, float z) {
+	int slot = 0;
+	for (int i = 0; i < MAX_PUFFS; i++) {
+		if (!s_puffs[i].life) { slot = i; break; }
+		if (s_puffs[i].life < s_puffs[slot].life) slot = i;
+	}
+	s_puffs[slot] = { { x, y, z }, { 0.0f, 0.0f, 1.0f }, 14, 2 };
+}
+
+void addSplash(float x, float y, float z) {
+	int slot = 0;
+	for (int i = 0; i < MAX_PUFFS; i++) {
+		if (!s_puffs[i].life) { slot = i; break; }
+		if (s_puffs[i].life < s_puffs[slot].life) slot = i;
+	}
+	s_puffs[slot] = { { x, y, z }, { 0.0f, 0.0f, 2.2f }, 16, 3 };
 }
 
 void addTracer(const float a[3], const float b[3], bool hit, bool muzzleFlash) {
@@ -363,7 +461,7 @@ void addSpray(const float pos[3], const float dir[3], bool isFlame) {
 	pf.vel[1] = dir[1] * spd;
 	pf.vel[2] = dir[2] * spd + (isFlame ? 0.8f : 0.2f);
 	pf.life = isFlame ? 18 : 14;
-	pf.flame = isFlame;
+	pf.kind = isFlame ? 1 : 0;
 	// Short-range cone damage on peds
 	float b[3] = { pos[0] + dir[0] * 4.2f, pos[1] + dir[1] * 4.2f, pos[2] + dir[2] * 4.2f };
 	peds::bulletHit(pos, b, isFlame ? player::WEAPON_FLAMETHROWER : player::WEAPON_SPRAYCAN);
@@ -385,7 +483,7 @@ void update() {
 		if (!pf.life) continue;
 		pf.life--;
 		for (int k = 0; k < 3; k++) pf.pos[k] += pf.vel[k] * DT;
-		pf.vel[2] += pf.flame ? 1.8f * DT : 0.2f * DT;
+		pf.vel[2] += pf.kind == 1 ? 1.8f * DT : pf.kind >= 2 ? -4.5f * DT : 0.2f * DT;
 	}
 	for (FirePool& f : s_fires) {
 		if (!f.life) continue;
@@ -579,9 +677,12 @@ void drawEffects(float ox, float oy, float oz, float yaw, float pitch) {
 		}
 		for (const Puff& pf : s_puffs) {
 			if (!pf.life) continue;
-			const u16 col = pf.flame ? RGB15(31, 18, 4) : RGB15(20, 30, 24);
+			const u16 col = pf.kind == 1 ? RGB15(31, 18, 4) :
+			                pf.kind == 2 ? RGB15(26, 2, 2) :
+			                pf.kind == 3 ? RGB15(22, 29, 31) : RGB15(20, 30, 24);
+			const float sz = pf.kind == 1 ? 0.65f : pf.kind == 3 ? 0.85f : 0.45f;
 			drawGlowSprite(pf.pos[0] - ox, pf.pos[2] - oz, -(pf.pos[1] - oy),
-			               pf.flame ? 0.65f : 0.45f, col, pf.life + 8, R, U, glow, id++);
+			               sz, col, pf.life + 8, R, U, glow, id++);
 		}
 	}
 

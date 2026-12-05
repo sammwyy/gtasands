@@ -11,9 +11,11 @@
 #include "audio/aevehicleaudio.h"
 #include "game/collision.h"
 #include "game/debugopts.h"
+#include "game/hud/chud.h"
 #include "game/peds.h"
 #include "game/peddata.h"
 #include "game/player.h"
+#include "game/sfx.h"
 #include "game/skidmarks.h"
 #include "game/timecycle.h"
 #include "game/trig.h"
@@ -21,6 +23,7 @@
 #include "game/vehicleint.h"
 #include "game/vehiclemodel.h"
 #include "game/waterlevel.h"
+#include "game/weaponmodel.h"
 #include "hud/hud.h"
 #include "platform/timing.h"
 #include "render/gxlist.h"
@@ -240,9 +243,22 @@ void setControls(int id, const Controls& ctl) {
 void setDriver(int id, bool isPlayer) {
 	Vehicle* v = get(id);
 	if (!v || v->status == STATUS_WRECKED) return;
+	const bool wasNpc = v->npcDriver;
+	const bool wasCop = v->policePursuit || v->modelId == 596 || v->modelId == 597 || v->modelId == 598 || v->modelId == 599;
 	v->status = isPlayer ? STATUS_PLAYER : STATUS_PHYSICS;
 	v->npcDriver = false;
-	if (isPlayer) v->playerOwned = true;
+	v->policePursuit = false;
+	if (isPlayer) {
+		v->playerOwned = true;
+		if (wasNpc) {
+			// Carjacking: pull NPC driver out beside driver door and report crime
+			const float dl[3] = { -1.6f, 0.2f, 0.0f };
+			float dw[3];
+			toWorld(*v, dl, dw);
+			peds::carjackEject(dw[0], dw[1], dw[2], wasCop);
+			player::registerCrime(wasCop ? player::CRIME_DAMAGED_COP : player::CRIME_DAMAGED_PED);
+		}
+	}
 	if (isPlayer && !v->engineOn) {
 		v->engineOn = v->type != vehdata::VEH_BMX;   // CAEVehicleAudioEntity::JustGotInVehicleAsDriver -> AE_START_ENGINE
 		if (v->engineOn) aeveh::event(v->audio, aeveh::EV_START_ENGINE, v->pos[0], v->pos[1], v->pos[2]);
@@ -644,6 +660,37 @@ static void nextRoad(Car& c) {
 
 static void driveTraffic(Car& c, bool physics) {
 	Vehicle& v = c.v;
+	if (v.policePursuit && player::g.wantedLevel > 0) {
+		// Police pursuit AI: chase CJ aggressively with siren/lights, deploy foot cop when close
+		const float tx = player::g.x - v.pos[0], ty = player::g.y - v.pos[1];
+		const float dist = sqrtf(tx * tx + ty * ty);
+		const float wantH = atan2f(-tx, ty);
+		float angle = wantH - heading(v);
+		while (angle > 3.14159265f) angle -= 6.2831853f;
+		while (angle < -3.14159265f) angle += 6.2831853f;
+		v.horn = true;
+		const float pursuitSpd = 0.14f + (float)player::g.wantedLevel * 0.015f;
+		c.pad = {};
+		c.pad.steer = clampf(-angle * 1.4f, -1.0f, 1.0f);
+		if (dist > 8.5f) {
+			c.pad.accel = 1.0f;
+		} else {
+			c.pad.brake = 0.8f;
+			if (fabsf(v.speedFwd) < 0.04f && !peds::copNear(v.pos[0], v.pos[1], 10.0f))
+				peds::spawnNear(v.pos[0] + v.right[0] * 2.0f, v.pos[1] + v.right[1] * 2.0f, v.pos[2], 280);
+		}
+		if (!physics) {
+			const float sp = dist > 8.5f ? pursuitSpd : 0.0f;
+			const float h = heading(v) + clampf(angle, -0.04f, 0.04f);
+			const float sn = sinf(h), cs = cosf(h);
+			v.fwd[0] = -sn; v.fwd[1] = cs; v.right[0] = cs; v.right[1] = sn;
+			v.pos[0] += v.fwd[0] * sp; v.pos[1] += v.fwd[1] * sp;
+			v.moveSpeed[0] = v.fwd[0] * sp; v.moveSpeed[1] = v.fwd[1] * sp;
+			v.speedFwd = sp;
+			pull(c);
+		}
+		return;
+	}
 	const peddata::PathNode* a = peddata::roadNode(c.roadFrom);
 	const peddata::PathNode* b = peddata::roadNode(c.roadTo);
 	if (!roadOpen(a) || !roadOpen(b)) { v.npcDriver = false; return; }
@@ -817,7 +864,20 @@ static void spawnTraffic() {
 		}
 		if (!clear) continue;
 		s_stats.trafficSpots++;
-		const int index = trafficModel(peddata::zoneAt(x, y));
+		bool spawnCop = false;
+		int index = -1;
+		if (player::g.wantedLevel > 0) {
+			int copCars = 0;
+			for (const Car& ec : g_cars) copCars += ec.v.status != STATUS_FREE && ec.v.policePursuit;
+			if (copCars < 1) {
+				const int w = player::g.wantedLevel;
+				const int copModel = w >= 6 ? 432 : w >= 4 ? 490 : w == 3 ? 427 : 596;
+				index = vehdata::findModel(copModel);
+				if (index < 0) index = vehdata::findModel(596);
+				spawnCop = index >= 0;
+			}
+		}
+		if (index < 0) index = trafficModel(peddata::zoneAt(x, y));
 		if (index < 0) { s_stats.trafficModelMiss++; continue; }
 		const int id = spawn(index, x, y, z, atan2f(-sx, sy));
 		if (id < 0) { s_stats.trafficSpawnFail++; return; }
@@ -826,6 +886,7 @@ static void spawnTraffic() {
 		c.roadTo = (int16_t)to;
 		c.roadNext = -1;
 		c.v.npcDriver = true;
+		c.v.policePursuit = spawnCop;
 		c.trafficBorn = s_trafficFrame;
 		c.trafficSeen = false;
 		s_stats.spawned++;
@@ -876,10 +937,54 @@ void positionCutscene(int id, float x, float y, float z, const float right[3], c
 	pull(g_cars[id]);
 }
 
+void advanceCutsceneWheels(int id, float distMoved) {
+	if (!get(id) || fabsf(distMoved) < 1e-4f || fabsf(distMoved) > 4.0f) return;
+	Car& c = g_cars[id];
+	const float r = c.wheelR[0] > fx::F(0.1) ? fx::toFloat(c.wheelR[0]) : 0.35f;
+	const fx::q dRot = fx::fromFloat(distMoved / r);
+	for (int i = 0; i < 4; i++) {
+		c.wheelRot[i] += dRot;
+		if (c.wheelRot[i] > fx::F(6.2831853)) c.wheelRot[i] -= fx::F(6.2831853);
+		if (c.wheelRot[i] < -fx::F(6.2831853)) c.wheelRot[i] += fx::F(6.2831853);
+	}
+}
+
 void update() {
 	vehmdl::update();
 	++s_trafficFrame;
 	if (s_trafficFrame % 90 == 0) spawnTraffic();
+	// Pay 'n' Spray garages (Idlewood, Temple, Santa Maria, SF Juniper, LV Redsands):
+	// driving inside when damaged or wanted repairs, resprays & clears wanted level!
+	if (player::driving()) {
+		static uint32_t s_lastSpray;
+		const int pid = player::vehicleId();
+		Vehicle* pv = get(pid);
+		if (pv && pv->status == STATUS_PLAYER && timing::vblanks() - s_lastSpray > 300) {
+			static const float k_sprays[][3] = {
+				{ 2064.0f, -1831.0f, 13.5f }, { 1025.0f, -1024.0f, 32.1f },
+				{  487.0f, -1740.0f, 11.1f }, { -2426.0f, 1022.0f, 50.4f },
+				{ 1976.0f,  2162.0f, 11.0f },
+			};
+			const bool needsSpray = pv->health < 950.0f || pv->burst != 0 || player::g.wantedLevel > 0;
+			for (const auto& sp : k_sprays) {
+				const float dx = pv->pos[0] - sp[0], dy = pv->pos[1] - sp[1], dz = pv->pos[2] - sp[2];
+				if (needsSpray && dx * dx + dy * dy < 4.5f * 4.5f && fabsf(dz) < 3.0f) {
+					s_lastSpray = timing::vblanks();
+					pv->health = 1000.0f;
+					pv->burst = 0;
+					memset(pv->dmg, DMG_OK, sizeof pv->dmg);
+					memset(pv->compDamage, 0, sizeof pv->compDamage);
+					pv->colPrim = (uint8_t)((pv->colPrim + 17) % 126);
+					pv->colSec = (uint8_t)((pv->colSec + 11) % 126);
+					if (player::g.money >= 100) player::g.money -= 100;
+					player::setWantedLevel(0);
+					sfx::select_();
+					chud::showBanner(chud::BANNER_MISSION_PASSED, "PAY 'N' SPRAY", "VEHICLE REPAIRED", 0, 0, 150);
+					break;
+				}
+			}
+		}
+	}
 	skid::update();
 	static uint32_t s_lastVbl;
 	const uint32_t vb = timing::vblanks();
@@ -1255,8 +1360,30 @@ void draw(const View& w) {
 		if (!m) continue;
 		const float dx = v.pos[0] - w.eyeX, dy = v.pos[1] - w.eyeY;
 		const bool near = dx * dx + dy * dy < 70.0f * 70.0f;
-		// CCoronas::RegisterCorona for the head / tail lights (+ brake lights)
-		if (dbg::opts.vehLights && near && v.status != STATUS_WRECKED && (v.lights || (v.engineOn && v.brake > 0.1f))) {
+		// Ground contact shadow under vehicle (flat dark quad at wheel contact height)
+		if (near && v.up[2] > 0.6f && v.cls != CLS_BOAT) {
+			const float gz = c.susp[WHEEL_FL] < fx::ONE ? (v.pos[2] + fx::toFloat(c.contactRel[WHEEL_FL].z))
+			                                            : (v.pos[2] + m->bmin[2]);
+			const float hw = (m->bmax[0] - m->bmin[0]) * 0.58f;
+			const float hl = (m->bmax[1] - m->bmin[1]) * 0.54f;
+			weaponmodel::drawShadow(v.pos[0] - w.originX, gz - w.originZ, -(v.pos[1] - w.originY), hw, hl, heading(v));
+		}
+		// Flashing emergency roof lightbar (police / SWAT / FBI / ambulance / firetruck)
+		const bool emergency = v.policePursuit || v.modelId == 596 || v.modelId == 597 || v.modelId == 598 ||
+		                       v.modelId == 599 || v.modelId == 427 || v.modelId == 490 || v.modelId == 416 || v.modelId == 407;
+		if (near && emergency && v.status != STATUS_WRECKED && (v.policePursuit || v.horn)) {
+			const bool phase = (now & 8) != 0;
+			const float lL[3] = { -0.45f, 0.1f, m->bmax[2] + 0.12f };
+			const float lR[3] = {  0.45f, 0.1f, m->bmax[2] + 0.12f };
+			float wL[3], wR[3];
+			toWorld(v, lL, wL);
+			toWorld(v, lR, wR);
+			sprite(w, wL, 0.55f, phase ? RGB15(31, 3, 3) : RGB15(4, 10, 31), 30, glow, id++);
+			sprite(w, wR, 0.55f, phase ? RGB15(4, 10, 31) : RGB15(31, 3, 3), 30, glow, id++);
+		}
+		// CCoronas::RegisterCorona for the head / tail lights (+ NPC/player brake lights)
+		const bool braking = v.brake > 0.1f || (v.npcDriver && c.pad.brake > 0.1f);
+		if (dbg::opts.vehLights && near && v.status != STATUS_WRECKED && (v.lights || (v.engineOn && braking))) {
 			auto lamp = [&](const float* p, bool front, float size, u16 col, int a) {
 				const bool pair = fabsf(p[0]) > 0.15f;
 				for (int s = 0; s < (pair ? 2 : 1); s++) {
@@ -1268,7 +1395,7 @@ void draw(const View& w) {
 				}
 			};
 			if (v.lights && m->hasHead) lamp(m->headlight, true, 0.55f, RGB15(31, 31, 26), 24);
-			if (m->hasTail) lamp(m->taillight, false, v.brake > 0.1f ? 0.45f : 0.3f, RGB15(31, 4, 2), v.brake > 0.1f ? 28 : 18);
+			if (m->hasTail) lamp(m->taillight, false, braking ? 0.45f : 0.3f, RGB15(31, 4, 2), braking ? 28 : 18);
 			if (v.lights && m->hasHead && v.cls != CLS_BOAT && v.cls != CLS_HELI && v.cls != CLS_PLANE) headlightPool(c, w, glow, id++);
 		}
 		const bool fire = (v.status != STATUS_WRECKED && v.health < 250.0f) || (v.status == STATUS_WRECKED && c.wreckBurn > 0.0f);

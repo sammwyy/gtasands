@@ -71,7 +71,7 @@ struct Vehicle {
 	uint8_t burst;              // bit per wheel (eCarWheel): tyre burst
 	bool inWater;               // hull / body in water (boats float, the rest drown)
 	int audio;                  // aevehicle entity handle
-	bool npcDriver, playerOwned;
+	bool npcDriver, playerOwned, policePursuit;
 	uint8_t radioStation;
 };
 
@@ -85,6 +85,7 @@ int spawn(int vehIndex, float x, float y, float z, float heading, int colour = -
 int spawnInFront(int vehIndex);   // debug / cheat spawn at a clear spot in front of CJ
 bool prepareCutscene(int id);
 void positionCutscene(int id, float x, float y, float z, const float right[3], const float fwd[3], const float up[3]);
+void advanceCutsceneWheels(int id, float distMoved);
 void remove(int id);
 void removeAll();
 Vehicle* get(int id);

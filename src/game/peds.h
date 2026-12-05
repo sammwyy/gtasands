@@ -81,6 +81,8 @@ bool copNear(float x, float y, float r);
 // --- debug ---
 int count();
 int spawnNear(float x, float y, float z, int modelId = -1);   // a random / given model on the nearest path
+// Ejects a fleeing/hostile NPC driver beside a carjacked vehicle.
+void carjackEject(float x, float y, float z, bool isCop);
 void removeAll();
 void suspendForCutscene();
 void debugPlace(int i, float x, float y, float z, float heading);   // headless tests

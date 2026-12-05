@@ -1772,6 +1772,20 @@ void draw(const View& v) {
 		glRotatef(-90.0f, 1.0f, 0.0f, 0.0f);
 		MATRIX_STORE = pedmodel::SLOT_ENTITY;
 		pedmodel::draw(m, p.world);
+		// 3D held weapon in armed NPC/cop/gang right hand (BONE_R_HAND = 24)
+		if (p.weapon >= player::WEAPON_PISTOL && alive(p) && m.skel) {
+			int rh = -1;
+			for (int b = 0; b < m.skel->numBones; b++)
+				if (m.skel->nodes[b].boneId == 24) { rh = b; break; }
+			if (rh >= 0) {
+				MATRIX_RESTORE = pedmodel::SLOT_ENTITY;
+				glMultMatrix4x3((const m4x3*)(p.world + rh * 12));
+				weaponmodel::drawNpcGun();
+			}
+		}
+		// Ground contact shadow under NPC
+		MATRIX_RESTORE = pedmodel::SLOT_VIEW;
+		weaponmodel::drawShadow(p.x - v.originX, p.z - v.originZ, -(p.y - v.originY), 0.45f, 0.45f, p.heading);
 		polys += est;
 		drawn++;
 	}
@@ -1851,8 +1865,23 @@ bool bulletHit(const float a[3], float b[3], int weaponType) {
 	if (!best) return false;
 	for (int k = 0; k < 3; k++) b[k] = a[k] + (b[k] - a[k]) * bestT;
 	// headshots: x3 (the player's shots on peds)
+	weaponmodel::addBlood(b[0], b[1], b[2]);
 	damage(*best, weaponDamage(weaponType) * (head ? 3.0f : 1.0f), a[0], a[1], DMG_BULLET, weaponType, TARGET_PLAYER, false);
 	return true;
+}
+
+void carjackEject(float x, float y, float z, bool isCopPed) {
+	const int idx = spawnNear(x, y, z, isCopPed ? 280 : -1);
+	if (idx < 0) return;
+	Ped* p = pedAt(idx);
+	if (!p) return;
+	p->x = x; p->y = y; p->z = z;
+	if (isCopPed || p->gang != 0xFF) {
+		startAttack(*p, TARGET_PLAYER);
+	} else {
+		p->thx = player::g.x; p->thy = player::g.y;
+		setTask(*p, TASK_FLEE, 480);
+	}
 }
 
 void explosion(float x, float y, float z, float radius, float dmg) {

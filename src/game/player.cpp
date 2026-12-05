@@ -455,6 +455,7 @@ static bool tryStartClimb() {
 	s_jumpVX = s_jumpVY = s_jumpVZ = 0.0f;
 	s_stepVX = s_stepVY = 0.0f;
 	s_action = ACT_CLIMB;
+	aeped::sayPain(aeped::PAIN_CJ_GENERIC_LOW, pedPos());
 	poseOne(s_climbHigh ? "CLIMB_Pull" : "CLIMB_Stand", false, false, true);
 	return true;
 }
@@ -465,6 +466,8 @@ static void enterSwim(float wz) {
 	s_jumpVX = s_jumpVY = s_jumpVZ = 0.0f;
 	s_stepVX = s_stepVY = 0.0f;
 	g.z = wz - 1.25f;
+	weaponmodel::addSplash(g.x, g.y, wz);
+	aeped::footstep(true, 0.0f, 1.0f, 15, pedPos()); // surface 15 = water splash
 	cj::setVehicleBlock("swim");
 	poseOne("Swim_Tread", true, false, true);
 }
