@@ -137,6 +137,10 @@ void bust();     // CTaskSimpleArrestPed: arrested by police -> BUSTED banner + 
 bool isBusted();
 bool isClimbing();
 bool isSwimming();
+bool isCrouching();
+bool isDiving();
+bool isParachuting();
+bool isSniperZoom();
 // CWanted::RegisterCrime -> ReportCrimeNow multipliers: chaos points, stars at
 // 50 / 180 / 550 / 1200 / 2400 / 4600 (UpdateWantedLevel), one point lost per
 // second without police within 18 m (CWanted::Update).

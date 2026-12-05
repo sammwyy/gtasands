@@ -103,10 +103,15 @@ void draw() {
 		pitch = atan2f(eye[2] - target[2], sqrtf(dx * dx + dy * dy));
 	}
 
+	const bool sniperZoom = !inCutscene && player::isSniperZoom();
+	if (sniperZoom) {
+		fovY = 22.0f;
+		elx = 0.0f; ely = 0.0f; eyeH = 1.55f;
+	}
 	// sky first (constant far depth), it also latches the frame's fog/clear
 	const sky::View view{ px + elx, py + ely, vz + eyeH, yaw, pitch };
 	sky::draw(view);
-	const bool customProj = inCutscene && fabsf(fovY - video::FOV_Y) > 0.25f;
+	const bool customProj = (inCutscene || sniperZoom) && fabsf(fovY - video::FOV_Y) > 0.25f;
 	if (customProj) {
 		glMatrixMode(GL_PROJECTION);
 		glLoadIdentity();
@@ -134,7 +139,7 @@ void draw() {
 	const float adx = ax * 8.0f - px, adz = -(ay * 8.0f - py);
 	s32 attached[12];
 	if (cutscene::isOriginal()) cutscene::drawPlayer(px, py, vz);
-	else if (player::hiddenInVehicle() || (player::vehicleId() < 0 && player::camDist() < 1.35f)) {}
+	else if (sniperZoom || player::hiddenInVehicle() || (player::vehicleId() < 0 && player::camDist() < 1.35f)) {}
 	else if (player::attachedMatrix(px, py, vz, attached)) cj::drawBasis(attached);
 	else cj::draw(0.0f, 0.0f, player::g.z - vz, player::g.heading);
 	// vehicles right after CJ (their own light0: the sun), then the map's budget
@@ -176,8 +181,34 @@ void draw() {
 		glPopMatrix(1);
 	}
 
+	if (!sniperZoom) {
+		if (player::isParachuting()) weaponmodel::drawParachute(0.0f, 0.0f, 0.0f, player::g.heading);
+	}
 	if (world::area() == 0) sky::drawWeatherFx(view);
-	if (customProj) {
+	if (sniperZoom) {
+		// Sniper scope crosshair + vignette overlay (v16 coords 0..256 x 0..192)
+		glMatrixMode(GL_PROJECTION);
+		glLoadIdentity();
+		glOrthof32(0, 256, 192, 0, -4096, 4096);
+		glMatrixMode(GL_MODELVIEW);
+		glLoadIdentity();
+		glDisable(GL_TEXTURE_2D);
+		glPolyFmt(POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(63));
+		glColor(RGB15(0, 0, 0));
+		glBegin(GL_QUADS);
+		// Outer scope bars (top, bottom, left, right)
+		glVertex3v16(0, 0, 0); glVertex3v16(256, 0, 0); glVertex3v16(256, 18, 0); glVertex3v16(0, 18, 0);
+		glVertex3v16(0, 174, 0); glVertex3v16(256, 174, 0); glVertex3v16(256, 192, 0); glVertex3v16(0, 192, 0);
+		glVertex3v16(0, 18, 0); glVertex3v16(28, 18, 0); glVertex3v16(28, 174, 0); glVertex3v16(0, 174, 0);
+		glVertex3v16(228, 18, 0); glVertex3v16(256, 18, 0); glVertex3v16(256, 174, 0); glVertex3v16(228, 174, 0);
+		// Crisp green crosshair hairlines + center tick
+		glColor(RGB15(4, 31, 4));
+		glVertex3v16(28, 95, 0); glVertex3v16(228, 95, 0); glVertex3v16(228, 97, 0); glVertex3v16(28, 97, 0);
+		glVertex3v16(127, 18, 0); glVertex3v16(129, 18, 0); glVertex3v16(129, 174, 0); glVertex3v16(127, 174, 0);
+		glEnd();
+		glEnable(GL_TEXTURE_2D);
+	}
+	if (customProj || sniperZoom) {
 		glMatrixMode(GL_PROJECTION);
 		glLoadIdentity();
 		gluPerspective(video::FOV_Y, 256.0f / 192.0f, video::NEAR_PLANE, video::FAR_PLANE);

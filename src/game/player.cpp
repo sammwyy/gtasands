@@ -164,7 +164,7 @@ static const pedmove::PoseApi k_cjPose = { cj::pose, cj::clipPhase, cj::clipEnde
 
 // ACT_BEHIT: CTaskSimpleBeHit, ACT_DOWN / ACT_GETUP: CTaskComplexFallAndGetUp,
 // ACT_DEAD: CTaskComplexDie (held until the WASTED respawn)
-enum Action { ACT_NONE, ACT_LAUNCH, ACT_GLIDE, ACT_LAND, ACT_PUNCH, ACT_BEHIT, ACT_DOWN, ACT_GETUP, ACT_DEAD, ACT_SWIM, ACT_CLIMB, ACT_BUSTED };
+enum Action { ACT_NONE, ACT_LAUNCH, ACT_GLIDE, ACT_LAND, ACT_PUNCH, ACT_BEHIT, ACT_DOWN, ACT_GETUP, ACT_DEAD, ACT_SWIM, ACT_CLIMB, ACT_BUSTED, ACT_PARACHUTE, ACT_ROLL };
 static Action s_action;
 static int s_combo;
 static float s_jumpVX, s_jumpVY, s_jumpVZ;
@@ -234,6 +234,12 @@ static int s_bustedStars;
 static float s_climbStart[3], s_climbTarget[3];
 static bool s_climbHigh;
 static int s_climbTicks;
+static bool s_crouching;
+static bool s_diving;
+static float s_rollDir;
+static int s_rollTicks;
+static bool s_hasLock;
+static float s_lockPos[3];
 static pad::Pad s_goPad;
 static float s_camCarDist = 6.0f, s_lookH = CAM_LOOK_H;
 static void endCarTask(bool onFoot);
@@ -464,8 +470,9 @@ static void enterSwim(float wz) {
 }
 
 static void exitSwim() {
-	if (s_action != ACT_SWIM) return;
+	if (s_action != ACT_SWIM && s_action != ACT_PARACHUTE) return;
 	s_action = ACT_NONE;
+	s_diving = false;
 	cj::setVehicleBlock(nullptr);
 	pedmove::reset(s_move);
 	poseOne(cj::motion().idle, true, false, true);
@@ -473,7 +480,9 @@ static void exitSwim() {
 
 void respawn() {
 	if (s_carTask != CT_NONE) endCarTask(false);
-	if (s_action == ACT_SWIM) exitSwim();
+	if (s_action == ACT_SWIM || s_action == ACT_PARACHUTE) exitSwim();
+	s_crouching = s_diving = s_hasLock = false;
+	weaponmodel::setLockTarget(false, 0, 0, 0, 0);
 	s_teleportWait = 0;
 	g.x = SPAWN_X; g.y = SPAWN_Y; g.z = SPAWN_Z;
 	g.heading = 0.0f;
@@ -486,7 +495,9 @@ void respawn() {
 
 void teleport(float x, float y, float z, float heading) {
 	if (s_carTask != CT_NONE) endCarTask(false);
-	if (s_action == ACT_SWIM) exitSwim();
+	if (s_action == ACT_SWIM || s_action == ACT_PARACHUTE) exitSwim();
+	s_crouching = s_diving = s_hasLock = false;
+	weaponmodel::setLockTarget(false, 0, 0, 0, 0);
 	g.x = x; g.y = y; g.z = z;
 	g.heading = s_camYaw = wrap(heading);
 	s_action = ACT_NONE;
@@ -794,6 +805,16 @@ static void updateAction(bool jumpDown, bool attackDown, bool aiming, bool melee
 		return;
 	}
 	if (s_action == ACT_GLIDE) {
+		const bool hasPara = g.weaponType == WEAPON_PARACHUTE || s_slots[11].type == WEAPON_PARACHUTE;
+		if (hasPara && s_jumpVZ < -1.5f && (jumpDown || attackDown)) {
+			s_action = ACT_PARACHUTE;
+			s_jumpVX = s_jumpVY = 0.0f;
+			s_jumpVZ = -3.2f;
+			cj::setVehicleBlock("parachute");
+			poseOne("PARA_open", false, false, true);
+			return;
+		}
+		if (s_jumpVZ > -2.5f && moveHeld && tryStartClimb()) return;
 		// CTaskSimpleInAir: hold a minimum forward speed while rising
 		const float fx = -sinf(g.heading), fy = cosf(g.heading);
 		const float fwd = s_jumpVX * fx + s_jumpVY * fy;
@@ -848,6 +869,7 @@ static void updateAction(bool jumpDown, bool attackDown, bool aiming, bool melee
 	}
 
 	if (jumpDown && !aiming) {
+		if (s_crouching) { s_crouching = false; return; }
 		if (tryStartClimb()) return;
 		// StartLaunchAnim: the foot that is down picks launch / launch_R
 		// (moving cycle phase + 0.367), and the run/sprint blend sets the
@@ -965,25 +987,81 @@ static void updateMove() {
 		g.speed = 1.5f;
 		return;
 	}
-	if (s_action == ACT_SWIM) {
-		if (pd.jumpJustDown && tryStartClimb()) return;
-		g.breath = fminf(g.maxBreath, g.breath + 18.0f * DT);
+	if (s_action == ACT_ROLL) {
 		s_footPhase = -1.0f;
+		s_rollTicks++;
+		float s, c;
+		trig::sincos(g.heading, s, c);
+		// Sideways roll along right axis (cos h, sin h)
+		g.x += c * s_rollDir * 4.2f * DT;
+		g.y += s * s_rollDir * 4.2f * DT;
+		g.speed = 4.2f;
+		cj::advance(1);
+		if (s_rollTicks >= 22) {
+			s_action = ACT_NONE;
+			pedmove::resume(s_move, hasMoveInput);
+		}
+		return;
+	}
+	if (s_action == ACT_PARACHUTE) {
+		s_footPhase = -1.0f;
+		if (pd.walkLR) g.heading = wrap(g.heading - (float)pd.walkLR * (1.0f / 128.0f) * 1.4f * DT);
+		float s, c;
+		trig::sincos(g.heading, s, c);
+		const float glideSpd = pd.walkUD > 0 ? 8.5f : pd.walkUD < 0 ? 3.5f : 6.2f;
+		const float sinkSpd = pd.walkUD > 0 ? -4.5f : -2.6f;
+		g.x -= s * glideSpd * DT;
+		g.y += c * glideSpd * DT;
+		g.z += sinkSpd * DT;
+		g.speed = glideSpd;
+		const char* pc = pd.walkLR < 0 ? "PARA_steerL" : pd.walkLR > 0 ? "PARA_steerR" : "PARA_float";
+		if (cj::clipEnded("PARA_open") || cj::clipPhase("PARA_open") < 0.0f)
+			poseOne(pc, true, false, false);
+		cj::advance(1);
+		if (FrontEndMenuManager.m_cameraFollowDpad && !looking) followCam(g.heading);
+		float gz;
+		if (floorAt(g.z + 1.2f, g.z - 0.35f, gz)) {
+			g.z = gz;
+			exitSwim();
+			s_landClip = "JUMP_land";
+			s_action = ACT_LAND;
+			poseOne(s_landClip, false, true, true);
+		}
+		return;
+	}
+	if (s_action == ACT_SWIM) {
+		if (pd.jumpJustDown && !s_diving && tryStartClimb()) return;
+		if (pd.attackJustDown) {
+			s_diving = !s_diving;
+			if (s_diving) {
+				g.z -= 0.7f;
+				poseOne("Swim_Dive_Under", false, false, true);
+			}
+		}
+		s_footPhase = -1.0f;
+		if (s_diving) {
+			g.breath = fmaxf(0.0f, g.breath - 10.0f * DT);
+			if (g.breath <= 0.0f) takeDamage(12.0f * DT);
+			if (in.held & input::PRIMARY) g.z -= 1.8f * DT;
+			if (in.held & input::JUMP) g.z += 2.4f * DT;
+		} else {
+			g.breath = fminf(g.maxBreath, g.breath + 18.0f * DT);
+		}
 		if (hasMoveInput) {
 			const float ix = (float)pd.walkLR, iy = (float)pd.walkUD;
 			const float wish = wrap(s_camYaw + trig::atan2(-ix, iy));
 			pedmove::turn(g.heading, wish, DT, false);
 			const bool fast = pd.sprint;
-			const float spd = fast ? 4.8f : 2.8f;
+			const float spd = s_diving ? (fast ? 3.8f : 2.6f) : (fast ? 4.8f : 2.8f);
 			float s, c;
 			trig::sincos(g.heading, s, c);
 			g.x -= s * spd * DT;
 			g.y += c * spd * DT;
 			g.speed = spd;
-			poseOne(fast ? "SWIM_crawl" : "Swim_Breast", true, false, false);
+			poseOne(s_diving ? "Swim_Under" : (fast ? "SWIM_crawl" : "Swim_Breast"), true, false, false);
 		} else {
 			g.speed = 0.0f;
-			poseOne("Swim_Tread", true, false, false);
+			poseOne(s_diving ? "Swim_Glide" : "Swim_Tread", true, false, false);
 		}
 		cj::advance(1);
 		if (FrontEndMenuManager.m_cameraFollowDpad && !looking && camFollows(pd.walkUD, hasMoveInput))
@@ -1015,29 +1093,82 @@ static void updateMove() {
 	g.sprint = s_timeCanRun <= 0.0f ? 0.0f : s_timeCanRun * 100.0f / energyMax();
 	if (g.sprint > 100.0f) g.sprint = 100.0f;
 
+	// Aiming + Jump: combat roll left/right or toggle crouch!
+	if (g.aiming && !inAction && pd.jumpJustDown) {
+		if (pd.walkLR != 0) {
+			s_action = ACT_ROLL;
+			s_rollDir = pd.walkLR > 0 ? 1.0f : -1.0f;
+			s_rollTicks = 0;
+			pedmove::suspend(s_move);
+			poseOne(pd.walkLR > 0 ? "Crouch_Roll_R" : "Crouch_Roll_L", false, false, true);
+			return;
+		}
+		s_crouching = !s_crouching;
+	}
+
+	// Auto-aim lock-on when holding R with a firearm (except Sniper which uses scope zoom)
+	s_hasLock = false;
+	if (g.aiming && !inAction && !melee && wep.type != WEAPON_SNIPERRIFLE) {
+		float lx = 0, ly = 0, lz = 0, lhp = 1.0f;
+		if (peds::findLockTarget(g.x, g.y, g.z, s_camYaw, 25.0f, lx, ly, lz, lhp) >= 0) {
+			s_hasLock = true;
+			s_lockPos[0] = lx; s_lockPos[1] = ly; s_lockPos[2] = lz;
+			const float wantH = wrap(trig::atan2(-(lx - g.x), ly - g.y));
+			pedmove::turn(g.heading, wantH, DT, true);
+			weaponmodel::setLockTarget(true, lx, ly, lz, lhp);
+		}
+	}
+	if (!s_hasLock) weaponmodel::setLockTarget(false, 0, 0, 0, 0);
+
 	if (!melee && !inAction) {
 		const bool trigger = wep.automatic ? pd.attack : pd.attackJustDown;
-		const int gap = wep.automatic ? 5 : 16;
+		const int gap = wep.type == WEAPON_FLAMETHROWER || wep.type == WEAPON_SPRAYCAN || wep.type == WEAPON_EXTINGUISHER ? 3
+		              : wep.type == WEAPON_GRENADE || wep.type == WEAPON_MOLOTOV || wep.type == WEAPON_RLAUNCHER || wep.type == WEAPON_RLAUNCHER_HS ? 32
+		              : wep.automatic ? 5 : 16;
 		if (trigger && s_fireCd == 0 && fireOne()) {
 			s_fireCd = gap;
 			const aeped::Pos p = pedPos();
 			aeweapon::fire(wep.type, p.x, p.y, p.z);   // CAEWeaponAudioEntity::WeaponFire
-			// CWeapon::FireInstantHit, reduced: along the aim (a little under the camera
-			// pitch), stopped by the map; vehicles in the way take it (tyres burst)
 			const float pitch = s_camPitch - 0.25f, cp = cosf(pitch);
 			const float sn = sinf(g.heading), cs = cosf(g.heading);
-			const float a[3] = { g.x - sn * 0.45f + cs * 0.15f, g.y + cs * 0.45f + sn * 0.15f, g.z + 1.32f };
-			float b[3] = { a[0] - sn * cp * 45.0f, a[1] + cs * cp * 45.0f, a[2] - sinf(pitch) * 45.0f };
-			col::Hit h;
-			bool hitWall = false;
-			if (col::castSegment(a, b, h)) {
-				hitWall = true;
-				for (int k = 0; k < 3; k++) b[k] = a[k] + (b[k] - a[k]) * h.t;
+			const float muzzleZ = s_crouching ? 0.92f : 1.32f;
+			const float a[3] = { g.x - sn * 0.45f + cs * 0.15f, g.y + cs * 0.45f + sn * 0.15f, g.z + muzzleZ };
+			float dir[3] = { -sn * cp, cs * cp, -sinf(pitch) };
+			if (s_hasLock) {
+				const float dx = s_lockPos[0] - a[0], dy = s_lockPos[1] - a[1], dz = s_lockPos[2] - a[2];
+				const float dl = sqrtf(dx * dx + dy * dy + dz * dz);
+				if (dl > 0.2f) { dir[0] = dx / dl; dir[1] = dy / dl; dir[2] = dz / dl; }
 			}
-			const bool hitPed = peds::bulletHit(a, b, wep.type);   // a ped in the way stops it
-			const bool hitVeh = veh::bulletHit(a, b, 25.0f);
-			weaponmodel::addTracer(a, b, hitWall || hitPed || hitVeh, true);
-			peds::gunShot(g.x, g.y, g.z);      // CEventGunShot
+			if (wep.type == WEAPON_GRENADE || wep.type == WEAPON_TEARGAS || wep.type == WEAPON_MOLOTOV) {
+				const float v[3] = { dir[0] * 14.0f, dir[1] * 14.0f, dir[2] * 10.0f + 6.5f };
+				weaponmodel::spawnProjectile(wep.type == WEAPON_MOLOTOV ? weaponmodel::PROJ_MOLOTOV : weaponmodel::PROJ_GRENADE, a, v);
+				peds::gunShot(g.x, g.y, g.z);
+			} else if (wep.type == WEAPON_RLAUNCHER || wep.type == WEAPON_RLAUNCHER_HS) {
+				const float v[3] = { dir[0] * 34.0f, dir[1] * 34.0f, dir[2] * 34.0f };
+				weaponmodel::spawnProjectile(weaponmodel::PROJ_ROCKET, a, v);
+				peds::gunShot(g.x, g.y, g.z);
+			} else if (wep.type == WEAPON_FLAMETHROWER || wep.type == WEAPON_SPRAYCAN || wep.type == WEAPON_EXTINGUISHER) {
+				weaponmodel::addSpray(a, dir, wep.type == WEAPON_FLAMETHROWER);
+			} else {
+				const bool shotgun = wep.type == WEAPON_SHOTGUN || wep.type == WEAPON_SAWNOFF || wep.type == WEAPON_SPAS12;
+				const int pellets = shotgun ? 4 : 1;
+				static const float k_sp[4][2] = { { 0.0f, 0.0f }, { 0.045f, 0.02f }, { -0.045f, 0.015f }, { 0.0f, -0.035f } };
+				for (int pi = 0; pi < pellets; pi++) {
+					float ddx = dir[0] + cs * k_sp[pi][0], ddy = dir[1] + sn * k_sp[pi][0], ddz = dir[2] + k_sp[pi][1];
+					const float range = wep.type == WEAPON_SNIPERRIFLE ? 95.0f : 45.0f;
+					float b[3] = { a[0] + ddx * range, a[1] + ddy * range, a[2] + ddz * range };
+					col::Hit h;
+					bool hitWall = false;
+					if (col::castSegment(a, b, h)) {
+						hitWall = true;
+						for (int k = 0; k < 3; k++) b[k] = a[k] + (b[k] - a[k]) * h.t;
+					}
+					const bool hitPed = peds::bulletHit(a, b, wep.type);
+					const bool hitVeh = veh::bulletHit(a, b, shotgun ? 18.0f : 25.0f);
+					weaponmodel::addTracer(a, b, hitWall || hitPed || hitVeh, pi == 0);
+				}
+				peds::gunShot(g.x, g.y, g.z);      // CEventGunShot
+			}
 		}
 	}
 
@@ -1068,7 +1199,11 @@ static void updateMove() {
 		return;
 	}
 
-	if (!g.aiming) {
+	if (s_crouching) {
+		pedmove::suspend(s_move);
+		const char* pose = hasMoveInput ? (pd.walkUD < 0 ? "GunCrouchBwd" : "GunCrouchFwd") : "WEAPON_crouch";
+		poseOne(pose, true, hasMoveInput, false);
+	} else if (!g.aiming) {
 		pedmove::setRealMoveAnim(s_move, cj::motion(), sprinting, s_spent, DT, k_cjPose);
 	} else {
 		pedmove::suspend(s_move);
@@ -1144,7 +1279,7 @@ static void startFall() {
 
 // After every step: walls, then the feet (the glide lands by itself).
 static void collide() {
-	if (s_action == ACT_CLIMB || s_action == ACT_BUSTED) return;
+	if (s_action == ACT_CLIMB || s_action == ACT_BUSTED || s_action == ACT_PARACHUTE) return;
 	if (physics())
 		for (const float hz : col::PED_SPHERE_Z) col::pushSphere(g.x, g.y, g.z + hz, col::PED_RADIUS);
 	// hit by a moving vehicle: knocked back and hurt (CPed::KillPedWithCar, reduced)
@@ -1163,12 +1298,17 @@ static void collide() {
 		if (water::levelAt(g.x, g.y, wz)) {
 			if (s_action == ACT_SWIM) {
 				float z;
-				if (floorAt(g.z + 1.4f, g.z - 0.5f, z) && z >= wz - 1.0f) {
+				if (!s_diving && floorAt(g.z + 1.4f, g.z - 0.5f, z) && z >= wz - 1.0f) {
 					g.z = z;
 					exitSwim();
 					return;
 				}
-				g.z = wz - 1.25f;
+				if (s_diving) {
+					if (g.z >= wz - 1.35f) { s_diving = false; g.z = wz - 1.25f; }
+					else if (floorAt(g.z + 1.0f, g.z - 0.4f, z) && g.z < z) g.z = z;
+				} else {
+					g.z = wz - 1.25f;
+				}
 				return;
 			}
 			if (wz > g.z + 1.15f) {
@@ -1521,11 +1661,25 @@ static bool carStep() {
 		g.speed = fabsf(v->speedFwd) * 50.0f;
 		const bool flying = v->cls == veh::CLS_HELI || v->cls == veh::CLS_PLANE;
 		const float still = flying ? 0.12f : 0.06f;
-		if (s_wantExit && (fabsf(v->speedFwd) < still || s_style == ES_DIRECT)) {
-			veh::setDriver(s_car, false);
-			g.vehicleName = nullptr;
-			if (s_style == ES_DIRECT) endCarTask(true);
-			else startCarTask(CT_GETOUT);
+		if (s_wantExit) {
+			if (fabsf(v->speedFwd) < still || s_style == ES_DIRECT) {
+				veh::setDriver(s_car, false);
+				g.vehicleName = nullptr;
+				if (s_style == ES_DIRECT) endCarTask(true);
+				else startCarTask(CT_GETOUT);
+			} else {
+				// Moving-vehicle bailout (CAR_rollout_LHS) with momentum + road-rash damage!
+				const float bvx = v->moveSpeed[0] * 42.0f, bvy = v->moveSpeed[1] * 42.0f;
+				const float dmg = fminf(25.0f, fabsf(v->speedFwd) * 45.0f);
+				veh::setDriver(s_car, false);
+				g.vehicleName = nullptr;
+				endCarTask(true);
+				takeDamage(dmg);
+				s_action = ACT_GLIDE;
+				s_jumpVX = bvx; s_jumpVY = bvy; s_jumpVZ = 1.8f;
+				s_glideClip = "CAR_rollout_LHS";
+				poseOne(s_glideClip, false, false, true);
+			}
 		}
 		return true;
 	}
@@ -1618,6 +1772,10 @@ bool isDown() { return s_action == ACT_DOWN || s_action == ACT_GETUP || s_action
 bool isBusted() { return s_action == ACT_BUSTED; }
 bool isClimbing() { return s_action == ACT_CLIMB; }
 bool isSwimming() { return s_action == ACT_SWIM; }
+bool isCrouching() { return s_crouching && s_action == ACT_NONE && !g.inVehicle; }
+bool isDiving() { return s_action == ACT_SWIM && s_diving; }
+bool isParachuting() { return s_action == ACT_PARACHUTE; }
+bool isSniperZoom() { return g.aiming && g.weaponType == WEAPON_SNIPERRIFLE && !g.inVehicle; }
 
 void bust() {
 	if (s_action == ACT_BUSTED || s_action == ACT_DEAD || g.health <= 0.0f) return;
@@ -1896,7 +2054,8 @@ void update() {
 	if (s_carTask != CT_NONE && s_carTask != CT_GOTO) {
 		if (const veh::Vehicle* cv = veh::get(s_car)) updateCarCamera(*cv, s_camDrag);
 	} else {
-		s_lookH += (CAM_LOOK_H - s_lookH) * 0.2f;
+		const float wantH = s_crouching ? CAM_LOOK_H - 0.45f : CAM_LOOK_H;
+		s_lookH += (wantH - s_lookH) * 0.2f;
 	}
 	updateCamera();
 

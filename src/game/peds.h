@@ -69,6 +69,9 @@ bool bulletHit(const float a[3], float b[3], int weaponType);
 void gunShot(float x, float y, float z);
 // CExplosion::AddExplosion on peds: thrown and hurt within radius.
 void explosion(float x, float y, float z, float radius, float damage);
+// Auto-aim lock-on: finds closest live ped within cone in front of CJ; returns ped index or -1.
+int findLockTarget(float x, float y, float z, float heading, float maxDist,
+                   float& tx, float& ty, float& tz, float& hpRatio);
 // Ped vs vehicle bodies, called by peds::update (veh::pushPed per ped).
 // CJ on foot vs the peds: pushes (x, y) out of them. True if touched.
 bool pushPlayer(float& x, float& y, float z, float r);

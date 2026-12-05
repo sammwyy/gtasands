@@ -1868,6 +1868,32 @@ void explosion(float x, float y, float z, float radius, float dmg) {
 	gunShotFrom(x, y, TARGET_NONE);
 }
 
+int findLockTarget(float x, float y, float z, float heading, float maxDist,
+                   float& tx, float& ty, float& tz, float& hpRatio) {
+	const float fx = -fsin(heading), fy = fcos(heading);
+	int best = -1;
+	float bestScore = 1e9f;
+	for (int i = 0; i < MAX; i++) {
+		const Ped* p = pedAt(i);
+		if (!p || !alive(*p)) continue;
+		const float dx = p->x - x, dy = p->y - y, dz = p->z - z;
+		if (fabsf(dz) > 6.0f) continue;
+		const float d2 = dx * dx + dy * dy;
+		if (d2 < 0.25f || d2 > maxDist * maxDist) continue;
+		const float d = hw_sqrtf(d2);
+		const float dot = (dx * fx + dy * fy) / d;
+		if (dot < 0.72f) continue;
+		const float score = d * (1.4f - dot);
+		if (score < bestScore) {
+			bestScore = score;
+			best = i;
+			tx = p->x; ty = p->y; tz = p->z + 1.15f;
+			hpRatio = p->health > 100.0f ? 1.0f : p->health < 0.0f ? 0.0f : p->health * 0.01f;
+		}
+	}
+	return best;
+}
+
 // --- debug ------------------------------------------------------------------
 int count() { return s_pool.count(); }
 

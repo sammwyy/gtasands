@@ -631,6 +631,79 @@ static void detailTest(int f) {
 }
 #endif
 
+#if defined(GTASADS_DEBUG) && defined(GTASADS_COMBATTEST)
+static void combatTest(int f) {
+	static FILE* out;
+	if (f == 1) cutscene::stop();
+	if (f == 110) {
+		out = fopen("fat:/gtasads_combattest.txt", "w");
+		player::giveAllWeapons();
+		// 1. Crouch & Combat Roll
+		player::giveWeapon(player::WEAPON_M4, 100);
+		input::debugHold(KEY_R | KEY_X);
+	}
+	if (f == 114) {
+		if (out) fprintf(out, "crouch: active=%d anim=%s\n", player::isCrouching() ? 1 : 0, cj::animName());
+		input::debugHold(0);
+	}
+	if (f == 118) input::debugHold(KEY_R | KEY_RIGHT | KEY_X);
+	if (f == 124) {
+		if (out) fprintf(out, "roll: anim=%s spd=%.2f\n", cj::animName(), player::g.speed);
+		input::debugHold(0);
+		// 2. Sniper Zoom
+		player::giveWeapon(player::WEAPON_SNIPERRIFLE, 20);
+		player::debugSetView(1.57f, 0.05f);
+		input::debugHold(KEY_R);
+	}
+	if (f == 130) {
+		if (out) fprintf(out, "sniper: zoom=%d\n", player::isSniperZoom() ? 1 : 0);
+		video::requestCapture("fat:/gtasads_combat_sniper.dscr");
+	}
+	if (f == 134) {
+		input::debugHold(0);
+		// 3. Fire RPG Rocket downward at the street -> flies & explodes!
+		player::giveWeapon(player::WEAPON_RLAUNCHER, 10);
+		player::debugSetView(1.57f, 0.55f);
+		input::debugHold(KEY_R | KEY_A);
+	}
+	if (f == 138) {
+		if (out) fprintf(out, "rpgLaunch: proj=%d\n", weaponmodel::activeProjectiles());
+		input::debugHold(0);
+	}
+	if (f == 150) {
+		if (out) fprintf(out, "rpgImpact: proj=%d blasts=%d\n", weaponmodel::activeProjectiles(), weaponmodel::activeExplosions());
+		video::requestCapture("fat:/gtasads_combat_rpg.dscr");
+	}
+	if (f == 156) {
+		// 4. Parachute drop from +40m above Grove Street (direct Z lift so fall begins immediately)
+		player::giveWeapon(player::WEAPON_PARACHUTE, 1);
+		player::g.z += 40.0f;
+	}
+	if (f == 168) input::debugHold(KEY_A);
+	if (f == 178) {
+		if (out) fprintf(out, "parachute: active=%d z=%.1f anim=%s spd=%.1f\n",
+		                 player::isParachuting() ? 1 : 0, player::g.z, cj::animName(), player::g.speed);
+		video::requestCapture("fat:/gtasads_combat_para.dscr");
+		input::debugHold(0);
+	}
+	if (f == 184) {
+		// 5. Underwater diving + oxygen drain in ocean
+		player::teleport(500.0f, -2100.0f, -2.0f, 0.0f);
+	}
+	if (f == 196) input::debugHold(KEY_A);
+	if (f == 228) {
+		if (out) {
+			fprintf(out, "dive: swim=%d diving=%d z=%.2f breath=%.1f anim=%s heapok=%d\n",
+			        player::isSwimming() ? 1 : 0, player::isDiving() ? 1 : 0,
+			        player::g.z, player::g.breath, cj::animName(), (int)mem::check());
+			fclose(out);
+			out = nullptr;
+		}
+		input::debugHold(0);
+	}
+}
+#endif
+
 #if defined(GTASADS_DEBUG) && defined(GTASADS_COREGAMEPLAYTEST)
 static void coreGameplayTest(int f) {
 	static FILE* out;
@@ -992,6 +1065,9 @@ void draw() {
 #endif
 #ifdef GTASADS_COREGAMEPLAYTEST
 			coreGameplayTest(s_gameFrames);
+#endif
+#ifdef GTASADS_COMBATTEST
+			combatTest(s_gameFrames);
 #endif
 			// headless screenshots (tools/dsshot.mjs): one per compass direction
 			// (shot0 at the marker frame, then turn, give streaming 60 frames,

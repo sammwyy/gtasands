@@ -158,8 +158,8 @@ not the shared world contract; world loading/rendering still need separation.
 | `platform/nds/render/gxlist.*` | packed GX display list builder + DMA `callList` |
 | `platform/nds/render/sprite2d.*` | 2D quads on the 3D engine (frontend, loading screen), virtual 640x480 |
 | `platform/nds/render/overlay.*` | debug geometry on top of everything with a 1-px dark outline (skeleton, collision), section 6c |
-| `game/player.*` | player state snapshot + CClock + controls glue, chase camera, weapon cycling, jump/fight/swim/wall-climb (`CLIMB_Pull`/`CLIMB_Stand`), `CWanted` + `BUSTED`/`WASTED` nearest hospital & police station respawns (`CRestart`) |
-| `game/weaponmodel.*` | streamed 3D equipped weapon model (`gta3.dspk`) attached to CJ's `BONE_R_HAND` plus visible 3D bullet tracer ribbons, muzzle flashes and impact sparks |
+| `game/player.*` | player state snapshot + CClock + controls glue, chase camera, weapon cycling, jump/fight/crouch/combat-roll/swim/underwater-dive/wall-climb/parachute/moving-vehicle-bailout, auto-lock-on + sniper zoom, `CWanted` + `BUSTED`/`WASTED` nearest hospital & police station respawns (`CRestart`) |
+| `game/weaponmodel.*` | streamed 3D equipped weapon model (`gta3.dspk`) attached to CJ's `BONE_R_HAND`, visible 3D bullet tracer ribbons, muzzle flashes, physical projectiles (grenade/molotov/RPG rocket + explosions & fire pools), spray/flame cones, lock-on 3D diamond reticle and 3D parachute canopy |
 | `game/pedmove.*` | locomotion (PlayerControlZelda, SetRealMoveAnim-style blends), reusable for AI |
 | `game/pedmove_core.*` | hardware-independent heading, movement blend and turn shared by PC/NDS |
 | `game/pad.*` | CPad-lite (PC keyboard mode mapping) |
@@ -171,7 +171,7 @@ not the shared world contract; world loading/rendering still need separation.
 | `game/world.*` | streamed map: DWLD sector window, map model/texture streaming, GX list compile, culling + draw (section 6b) |
 | `game/entryexits.*` | IPL entry/exit table (DENX v3), marker, session-only unlock bit and area transitions with fade/preload |
 | `game/missions.*` | Limited translation of stock SCM mission IDs 2 (`INTRO`) and 11 (`INTRO1`), objective radar blip, authored house gate, versioned SD progress |
-| `game/scm_vm.*`, `game/scm_host.*` | Portable GTA SA SCM bytecode VM (6-chunk `main.scm` header/mission table, 44 KB globals, 32 KB paged bytecode cache, 32 threads, all 20 param/array/string types, `ANDOR`/NotFlag, 130+ core opcodes, fault isolation) and DS runtime host bridge |
+| `game/scm_vm.*`, `game/scm_host.*`, `game/scm_opcodes_table.inc` | Complete compact GTA SA SCM bytecode VM (6-chunk `main.scm` + `VER2` `script.img` streamed scripts, 44 KB lazy globals, 16/32 KB LRU page cache, 32 threads, all 20 SA param/array/string types, 230+ core opcodes + 5.2 KB ROM metadata table covering all 2,637 stock SA opcodes `0x0000..0x0A4E`) and DS runtime host bridge (peds, vehicles, objects, collectible pickups, red 3D mission spheres, entry-exits, stats, cutscenes, blips, GXT/Mission Passed) |
 | `game/cutscene.*` | In-game cinematic timeline: bounded camera shots, fades, captions, skipping and simulation/audio pause; callable from missions |
 | `game/vehicledata.*`, `game/vehiclemodel.*`, `game/vehicle.*`, `game/vehphys.cpp`, `game/vehicleint.h`, `game/fx.*` | vehicles (section 6d): logical handling/selection, still-DS-specific model streaming + lit GX lists, shared-intent fixed-point physics, damage / fire / explosion / debris / lights |
 | `game/peddata.*`, `game/pedmodel.*`, `game/pedanim.*`, `game/peds.*` | random peds (section 6e): logical zone/path lookup and anim slots, still-DS-specific model streaming, CPopulation / CPopCycle / ped tasks / interactions |

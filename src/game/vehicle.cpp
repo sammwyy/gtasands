@@ -494,6 +494,28 @@ void burstTyre(int id, int wheel) {
 	aeveh::event(v->audio, aeveh::EV_TYRE_BURST, v->pos[0], v->pos[1], v->pos[2]);
 }
 
+void explosion(float x, float y, float z, float radius, float damage) {
+	const float r2 = radius * radius;
+	for (int i = 0; i < MAX; i++) {
+		Car& c = g_cars[i];
+		Vehicle& v = c.v;
+		if (v.status == STATUS_FREE || v.status == STATUS_WRECKED || !c.placed) continue;
+		const float dx = v.pos[0] - x, dy = v.pos[1] - y, dz = v.pos[2] - z;
+		const float d2 = dx * dx + dy * dy + dz * dz;
+		if (d2 >= r2) continue;
+		const float d = sqrtf(d2);
+		const float falloff = 1.0f - d / radius;
+		v.asleep = false;
+		v.health -= damage * falloff * 5.0f;
+		const float inv = d > 0.2f ? 1.0f / d : 0.0f;
+		const float k = falloff * 0.28f;
+		c.move.x += fx::fromFloat(dx * inv * k);
+		c.move.y += fx::fromFloat(dy * inv * k);
+		c.move.z += fx::fromFloat(k * 0.7f);
+		if (v.health <= 0.0f) blowUp(i);
+	}
+}
+
 // CWeapon::DoBulletImpact on a vehicle: the wheels first (spheres at the
 // wheel centres), then the body box
 bool bulletHit(const float a[3], const float b[3], float damage) {

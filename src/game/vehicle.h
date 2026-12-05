@@ -133,6 +133,8 @@ void pedHitSound(int id, float x, float y, float z);
 // CWeapon::DoBulletImpact on vehicles: segment a -> b (SA world). A tyre in
 // the way bursts (CAutomobile::BurstTyre), the body takes `damage`. True on a hit.
 bool bulletHit(const float a[3], const float b[3], float damage);
+// CExplosion::AddExplosion on vehicles: damages/blows up cars within radius.
+void explosion(float x, float y, float z, float radius, float damage);
 // Where vehdata record `vehIndex` should appear when wanted near (x, y):
 // boats on the nearest water, trains on the nearest track node; false = here.
 bool spawnPoint(int vehIndex, float x, float y, float& ox, float& oy, float& oz);
