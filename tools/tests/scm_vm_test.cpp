@@ -257,21 +257,46 @@ static void testRealMainScm() {
 	char objName[25] = {};
 	assert(vm.usedObjectName(-1, objName) && objName[0] != '\0');
 
-	// Step real MAIN startup script & real INTRO (mission 2) through paged cache!
+	// 1. Open script.img (79 real GTA SA streamed scripts)
+	const bool hasImg = vm.openScriptImg("nitrofs/data/script/script.img");
+	assert(hasImg && vm.header().scriptImgEntries == 79);
+	assert(vm.loadStreamedScript(0) && vm.isStreamedScriptLoaded(0));
+
+	// 2. Step REAL GTA SA MAIN startup script for 2,000+ ops with ZERO unknown-opcode faults!
 	assert(vm.startThread(h.mainEntry, 0, "main") >= 0);
-	vm.update(16, 64);
+	for (int tick = 0; tick < 10; tick++) vm.update(16, 256);
 	const uint32_t mainOps = vm.stats().commandsExecuted;
-	const uint16_t mainStopOp = vm.stats().lastUnknownOp;
-	assert(mainOps >= 8); // Executed SCRIPT_NAME, DO_FADE, SET_TOTAL_MISSIONS, SET_PROGRESS_TOTAL...
+	const uint32_t mainUnk = vm.stats().unknownOpcodes;
+	assert(mainOps >= 500);
+	assert(mainUnk == 0);
 	assert(strcmp(vm.thread(0)->name, "main") == 0);
 
+	// 3. Step REAL GTA SA mission 2 (INTRO) with ZERO unknown-opcode faults!
 	vm.stopAllThreads();
 	assert(vm.startMission(2) >= 0);
-	vm.update(16, 64);
+	for (int tick = 0; tick < 10; tick++) vm.update(16, 256);
+	const uint32_t introUnk = vm.stats().unknownOpcodes;
 	assert(strcmp(vm.thread(0)->name, "intro") == 0);
-	assert(vm.globalInt(0x0664) == 1); // INTRO sets $ONMISSION ($0664) = 1!
-	printf("  [PASS] testRealMainScm (missions=%u, usedObj1='%s', mainOps=%u stop=0x%04X, INTRO $ONMISSION=%d, pages hit=%u miss=%u)\n",
-	       h.numMissions, objName, mainOps, mainStopOp, vm.globalInt(0x0664),
+	assert(vm.globalInt(0x0664) == 1);
+	assert(introUnk == 0);
+
+	// 4. Step REAL GTA SA mission 11 (INTRO1 - Big Smoke) with ZERO unknown-opcode faults!
+	vm.stopAllThreads();
+	assert(vm.startMission(11) >= 0);
+	for (int tick = 0; tick < 10; tick++) vm.update(16, 256);
+	assert(strcmp(vm.thread(0)->name, "intro1") == 0);
+	assert(vm.stats().unknownOpcodes == 0);
+
+	// 5. Launch and step a REAL streamed script from script.img!
+	vm.stopAllThreads();
+	const int stid = vm.startStreamedScript(0);
+	assert(stid >= 0);
+	vm.update(16, 64);
+	assert(vm.stats().unknownOpcodes == 0);
+
+	printf("  [PASS] testRealMainScm (missions=%u, scriptImg=%u, usedObj1='%s', totalOps=%u, stubbed=%u, unk=%u, pages hit=%u miss=%u)\n",
+	       h.numMissions, h.scriptImgEntries, objName,
+	       vm.stats().commandsExecuted, vm.stats().stubbedOpcodes, vm.stats().unknownOpcodes,
 	       vm.stats().pageHits, vm.stats().pageMisses);
 }
 

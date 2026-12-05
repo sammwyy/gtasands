@@ -25,6 +25,9 @@ static int s_outside = -1, s_wait;
 static bool s_armed = true;
 static bool s_reverting;
 static uint8_t s_failed[128];
+static uint8_t s_scriptOn[64];
+static uint8_t s_scriptOff[64];
+static bool s_anyScriptOn;
 static bool s_virtual;
 static float s_backPos[3], s_backDest[4];
 static int s_backArea, s_virtualArea;
@@ -52,13 +55,21 @@ static bool inRange(const Entry& e, float x, float y, float z) {
 	return fabsf(u) <= e.range[0] * 0.5f && fabsf(v) <= e.range[1] * 0.5f;
 }
 
+static bool scriptAllows(int i, const Entry& e) {
+	if (i >= 0 && i < 512) {
+		if (s_scriptOff[i >> 3] & (1u << (i & 7))) return false;
+		if (s_scriptOn[i >> 3] & (1u << (i & 7))) return true;
+	}
+	return missions::entryAllowed(e.name, e.entrance[0], e.entrance[1]);
+}
+
 static int closest(float x, float y, float z, bool inside) {
 	int best = -1;
 	float dist = inside ? 625.0f : 36.0f;
 	for (int i = 0; i < s_count; i++) {
 		const Entry& e = s_entries[i];
 		if (e.sourceArea != world::area() || (s_failed[i >> 3] & (1u << (i & 7)))) continue;
-		if (!s_unlocked && !missions::entryAllowed(e.name, e.entrance[0], e.entrance[1])) continue;
+		if (!s_unlocked && !scriptAllows(i, e)) continue;
 		if (!inside && !inRange(e, x, y, z)) continue;
 		const float dx = x - e.entrance[0], dy = y - e.entrance[1], dz = z - e.entrance[2];
 		const float d = dx * dx + dy * dy + dz * dz;
@@ -137,6 +148,9 @@ bool init() {
 	s_armed = true;
 	s_virtual = false;
 	memset(s_failed, 0, sizeof s_failed);
+	memset(s_scriptOn, 0, sizeof s_scriptOn);
+	memset(s_scriptOff, 0, sizeof s_scriptOff);
+	s_anyScriptOn = false;
 	if (s_entries) return true;
 	return entry_source::load(s_entries, s_count);
 }
@@ -148,6 +162,9 @@ void reset() {
 	s_virtual = false;
 	s_outside = -1;
 	memset(s_failed, 0, sizeof s_failed);
+	memset(s_scriptOn, 0, sizeof s_scriptOn);
+	memset(s_scriptOff, 0, sizeof s_scriptOff);
+	s_anyScriptOn = false;
 	world::clearDoorAnimation();
 }
 bool unlockAll() {
@@ -156,6 +173,31 @@ bool unlockAll() {
 	return true;
 }
 bool unlocked() { return s_unlocked; }
+void setScriptEnabled(const char* name, bool enable) {
+	if (!s_entries || !name || !name[0]) return;
+	for (int i = 0; i < s_count && i < 512; i++) {
+		char en[9];
+		memcpy(en, s_entries[i].name, 8);
+		en[8] = '\0';
+		bool match = true;
+		for (int k = 0; k < 8; k++) {
+			char a = en[k], b = name[k];
+			if (a >= 'A' && a <= 'Z') a += 32;
+			if (b >= 'A' && b <= 'Z') b += 32;
+			if (a != b) { match = false; break; }
+			if (!a) break;
+		}
+		if (!match) continue;
+		if (enable) {
+			s_scriptOn[i >> 3] |= (uint8_t)(1u << (i & 7));
+			s_scriptOff[i >> 3] &= (uint8_t)~(1u << (i & 7));
+			s_anyScriptOn = true;
+		} else {
+			s_scriptOff[i >> 3] |= (uint8_t)(1u << (i & 7));
+			s_scriptOn[i >> 3] &= (uint8_t)~(1u << (i & 7));
+		}
+	}
+}
 int count() { return s_count; }
 int exteriorCount() {
 	int n = 0;
@@ -167,7 +209,7 @@ bool busy() { return s_phase != IDLE; }
 
 bool update() {
 	if (s_phase == IDLE) {
-		if (!world::ready() || (!s_unlocked && !missions::completed())) return true;
+		if (!world::ready() || (!s_unlocked && !s_anyScriptOn && !missions::completed())) return true;
 		const player::State& p = player::g;
 		if (!s_armed) {
 			const float dx = p.x - s_rearmPos[0], dy = p.y - s_rearmPos[1];
@@ -241,7 +283,7 @@ bool update() {
 }
 
 bool marker(Marker& out) {
-	if ((!s_unlocked && !missions::completed()) || s_phase != IDLE || !s_armed) return false;
+	if ((!s_unlocked && !s_anyScriptOn && !missions::completed()) || s_phase != IDLE || !s_armed) return false;
 	const player::State& p = player::g;
 	const int i = closest(p.x, p.y, p.z, true);
 	if (i < 0) return false;

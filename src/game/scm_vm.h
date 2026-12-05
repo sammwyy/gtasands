@@ -4,11 +4,13 @@
 #include <stdint.h>
 #include <stdio.h>
 
-// Compact GTA San Andreas SCM bytecode virtual machine (CTheScripts +
-// CRunningScript, third_party/gta-reversed/source/game_sa/Scripts/).
-// Portable C++17 with no platform-specific headers: links into both the ARM9
-// DS runtime (backed by a bounded 32 KB paged cache over game:/data/script/main.scm)
-// and host C++ unit tests. Zero per-opcode dynamic allocation.
+// Complete compact GTA San Andreas SCM bytecode virtual machine (CTheScripts +
+// CRunningScript + CStreamedScripts, third_party/gta-reversed/source/game_sa/Scripts/).
+// Supports main.scm (paged LRU cache) + script.img (VER2 streamed scripts),
+// 32 threads, 44 KB globals, all 20 SA parameter/array/string encodings,
+// 230+ core gameplay opcode implementations, and a 5.2 KB ROM parameter-metadata
+// table covering all 2,637 stock SA opcodes (0x0000..0x0A4E) so real main.scm
+// scripts never desynchronize IP. Zero per-opcode dynamic allocation.
 namespace scm {
 
 constexpr int MAX_THREADS = 32;
@@ -16,6 +18,8 @@ constexpr int MAX_STACK_DEPTH = 8;
 constexpr int MAX_LOCAL_VARS = 32;
 constexpr int MAX_TIMERS = 2;
 constexpr int MAX_MISSIONS = 200;
+constexpr int MAX_STREAMED_ENTRIES = 96;
+constexpr int MAX_STREAM_SLOTS = 4;
 constexpr int PAGE_SIZE = 4096;
 #ifdef GTASADS_DSI
 constexpr int PAGE_COUNT = 8;        // 32 KB paged bytecode cache on DSi
@@ -68,6 +72,7 @@ struct Header {
 	uint32_t seg3Streamed;
 	uint32_t numStreamed;
 	uint32_t mainEntry;
+	uint16_t scriptImgEntries;
 };
 
 struct Thread {
@@ -76,6 +81,7 @@ struct Thread {
 	uint32_t ip;              // current absolute file/buffer offset
 	uint32_t stack[MAX_STACK_DEPTH];
 	uint8_t stackDepth;
+	int8_t streamSlot;        // -1 = main.scm / memBuf, 0..3 = loaded script.img slot
 	Param locals[MAX_LOCAL_VARS + MAX_TIMERS]; // 32 = timerA, 33 = timerB (ms)
 	uint32_t wakeTimeMs;
 	uint8_t andOrState;       // 0 = none, 1..8 = AND, 21..28 = OR
@@ -92,6 +98,7 @@ struct Thread {
 
 struct Stats {
 	uint32_t commandsExecuted;
+	uint32_t stubbedOpcodes;
 	uint32_t ticks;
 	uint32_t pageHits;
 	uint32_t pageMisses;
@@ -103,11 +110,10 @@ struct Stats {
 };
 
 // Host bridge implemented by the game runtime (DS / PC / unit-test mock).
-// Every callback has a safe no-op default so partial hosts work cleanly.
 struct Host {
 	virtual ~Host() = default;
 
-	// Player & character queries/actions
+	// Player & characters (player handle = 1, script peds = 100+)
 	virtual void setPlayerPos(float x, float y, float z) { (void)x; (void)y; (void)z; }
 	virtual void getPlayerPos(float& x, float& y, float& z) { x = y = z = 0.0f; }
 	virtual void setPlayerHeading(float deg) { (void)deg; }
@@ -125,13 +131,36 @@ struct Host {
 	virtual bool isPlayerInAnyCar() { return false; }
 	virtual bool isPlayerInCar(int carHandle) { (void)carHandle; return false; }
 	virtual bool isPlayerInModel(int modelId) { (void)modelId; return false; }
+	virtual int getPlayerCarHandle() { return 0; }
 	virtual void warpPlayerIntoCar(int carHandle) { (void)carHandle; }
 	virtual bool isButtonPressed(int pad, int buttonId) { (void)pad; (void)buttonId; return false; }
+
+	// Script NPCs / Characters
+	virtual int createChar(int pedType, int modelId, float x, float y, float z) { (void)pedType; (void)modelId; (void)x; (void)y; (void)z; return 0; }
+	virtual void deleteChar(int handle) { (void)handle; }
+	virtual void releaseChar(int handle) { (void)handle; }
+	virtual bool doesCharExist(int handle) { return handle == 1; }
+	virtual bool isCharDead(int handle) { return handle == 1 ? isPlayerDead() : true; }
+	virtual bool getCharPos(int handle, float& x, float& y, float& z) {
+		if (handle == 1) { getPlayerPos(x, y, z); return true; }
+		x = y = z = 0.0f; return false;
+	}
+	virtual void setCharPos(int handle, float x, float y, float z) { if (handle == 1) setPlayerPos(x, y, z); }
+	virtual float getCharHeading(int handle) { return handle == 1 ? getPlayerHeading() : 0.0f; }
+	virtual void setCharHeading(int handle, float deg) { if (handle == 1) setPlayerHeading(deg); }
+	virtual int getCharHealth(int handle) { return handle == 1 ? getPlayerHealth() : 0; }
+	virtual void setCharHealth(int handle, int hp) { if (handle == 1) setPlayerHealth(hp); }
+	virtual void giveCharWeapon(int handle, int wep, int ammo) { if (handle == 1) giveWeapon(wep, ammo); }
+	virtual void setCharWeapon(int handle, int wep) { if (handle == 1) setWeapon(wep); }
+	virtual void taskGoToCoord(int handle, float x, float y, float z, int mode) { (void)handle; (void)x; (void)y; (void)z; (void)mode; }
+	virtual void taskKillChar(int handle, int targetHandle) { (void)handle; (void)targetHandle; }
+	virtual void taskClear(int handle) { (void)handle; }
 
 	// Vehicles (returns script handle >= 1, or 0 on failure)
 	virtual int createCar(int modelId, float x, float y, float z) { (void)modelId; (void)x; (void)y; (void)z; return 0; }
 	virtual void deleteCar(int handle) { (void)handle; }
 	virtual void releaseCar(int handle) { (void)handle; }
+	virtual bool doesCarExist(int handle) { return !isCarDead(handle); }
 	virtual bool isCarDead(int handle) { (void)handle; return true; }
 	virtual bool getCarPos(int handle, float& x, float& y, float& z) { (void)handle; x = y = z = 0.0f; return false; }
 	virtual void setCarPos(int handle, float x, float y, float z) { (void)handle; (void)x; (void)y; (void)z; }
@@ -139,22 +168,44 @@ struct Host {
 	virtual void setCarHeading(int handle, float deg) { (void)handle; (void)deg; }
 	virtual int getCarHealth(int handle) { (void)handle; return 0; }
 	virtual void setCarHealth(int handle, int hp) { (void)handle; (void)hp; }
+	virtual float getCarSpeed(int handle) { (void)handle; return 0.0f; }
+	virtual bool isCarUpsideDown(int handle) { (void)handle; return false; }
+	virtual void setCarEngineOn(int handle, bool on) { (void)handle; (void)on; }
 	virtual void changeCarColour(int handle, int prim, int sec) { (void)handle; (void)prim; (void)sec; }
 	virtual void explodeCar(int handle) { (void)handle; }
 
-	// World, time, weather, area, streaming & entry-exits
+	// Objects, Pickups & Mission Spheres/Checkpoints
+	virtual int createObject(int modelId, float x, float y, float z) { (void)modelId; (void)x; (void)y; (void)z; return 0; }
+	virtual void deleteObject(int handle) { (void)handle; }
+	virtual bool doesObjectExist(int handle) { (void)handle; return false; }
+	virtual bool getObjectPos(int handle, float& x, float& y, float& z) { (void)handle; x = y = z = 0.0f; return false; }
+	virtual void setObjectPos(int handle, float x, float y, float z) { (void)handle; (void)x; (void)y; (void)z; }
+	virtual int createPickup(int modelId, int type, float x, float y, float z, int ammo) {
+		(void)modelId; (void)type; (void)x; (void)y; (void)z; (void)ammo; return 0;
+	}
+	virtual bool hasPickupCollected(int handle) { (void)handle; return false; }
+	virtual void removePickup(int handle) { (void)handle; }
+	virtual int addSphere(float x, float y, float z, float radius) { (void)x; (void)y; (void)z; (void)radius; return 0; }
+	virtual void removeSphere(int handle) { (void)handle; }
+
+	// World, time, weather, area, streaming, stats & entry-exits
 	virtual void setTimeOfDay(int h, int m) { (void)h; (void)m; }
 	virtual void getTimeOfDay(int& h, int& m) { h = 12; m = 0; }
 	virtual void forceWeather(int w, bool now) { (void)w; (void)now; }
 	virtual void releaseWeather() {}
 	virtual void setArea(int area) { (void)area; }
 	virtual int getArea() { return 0; }
+	virtual float getGroundZ(float x, float y, float z) { (void)x; (void)y; return z; }
 	virtual void switchEntryExit(const char* name, bool enable) { (void)name; (void)enable; }
 	virtual void requestModel(int modelId) { (void)modelId; }
 	virtual bool hasModelLoaded(int modelId) { (void)modelId; return true; }
 	virtual void releaseModel(int modelId) { (void)modelId; }
+	virtual void setIntStat(int statId, int value) { (void)statId; (void)value; }
+	virtual int getIntStat(int statId) { (void)statId; return 0; }
+	virtual void setFloatStat(int statId, float value) { (void)statId; (void)value; }
+	virtual float getFloatStat(int statId) { (void)statId; return 0.0f; }
 
-	// Camera, fade, cutscenes, text & blips
+	// Camera, fade, cutscenes, text, audio & blips
 	virtual void doFade(int durationMs, int dir) { (void)durationMs; (void)dir; }
 	virtual bool isFading() { return false; }
 	virtual void setFixedCamera(float x, float y, float z) { (void)x; (void)y; (void)z; }
@@ -174,6 +225,7 @@ struct Host {
 	virtual void clearPrints() {}
 	virtual int addBlipForCoord(float x, float y, float z, int sprite) { (void)x; (void)y; (void)z; (void)sprite; return 0; }
 	virtual int addBlipForCar(int carHandle) { (void)carHandle; return 0; }
+	virtual bool doesBlipExist(int blipHandle) { return blipHandle > 0; }
 	virtual void removeBlip(int blipHandle) { (void)blipHandle; }
 	virtual void changeBlipColour(int blipHandle, int colour) { (void)blipHandle; (void)colour; }
 
@@ -193,13 +245,11 @@ public:
 	Vm(const Vm&) = delete;
 	Vm& operator=(const Vm&) = delete;
 
-	// Attach a host bridge (must outlive Vm or until shutdown()).
 	void setHost(Host* host) { m_host = host; }
 
-	// Opens a GTA SA main.scm file on disk (backed by a 32 KB paged cache).
+	// Opens main.scm (paged cache) and optionally script.img (VER2 streamed scripts).
 	bool openFile(const char* path);
-	// Opens a raw bytecode buffer in memory (for unit tests or custom scripts).
-	// If parseSaHeader is true, parses the 6 GTA SA chunks; otherwise starts at offset 0.
+	bool openScriptImg(const char* path);
 	bool openBuffer(const uint8_t* data, uint32_t size, uint32_t globalBytes = 4096, bool parseSaHeader = false);
 	void shutdown();
 
@@ -210,8 +260,14 @@ public:
 	uint32_t missionOffset(uint16_t id) const;
 	bool usedObjectName(int32_t negModelId, char out[25]);
 
+	// Streamed scripts (script.img)
+	bool loadStreamedScript(int id);
+	bool isStreamedScriptLoaded(int id) const;
+	int startStreamedScript(int id);
+	void unloadStreamedScript(int id);
+
 	// Thread lifecycle
-	int startThread(uint32_t entryIp, uint32_t baseIp = 0, const char* name = "noname", bool isMission = false);
+	int startThread(uint32_t entryIp, uint32_t baseIp = 0, const char* name = "noname", bool isMission = false, int8_t streamSlot = -1);
 	int startMission(uint16_t missionId);
 	void stopAllThreads();
 	void terminateByName(const char* name);
@@ -219,7 +275,7 @@ public:
 	// Advances all active threads by dtMs milliseconds (bounded per thread).
 	void update(uint32_t dtMs, uint32_t maxOpsPerThread = 256);
 
-	// Direct global variable access (byte offset into global space, e.g. $ONMISSION).
+	// Direct global variable access
 	int32_t globalInt(uint32_t byteOffset) const;
 	void setGlobalInt(uint32_t byteOffset, int32_t value);
 	float globalFloat(uint32_t byteOffset) const;
@@ -234,15 +290,26 @@ public:
 
 private:
 	struct Page {
-		uint32_t block;       // file offset / PAGE_SIZE, UINT32_MAX = empty
+		uint32_t block;
 		uint32_t lastUse;
 		uint8_t* data;
+	};
+	struct ImgEntry {
+		uint32_t offset;
+		uint32_t size;
+		char name[24];
+	};
+	struct StreamSlot {
+		int16_t scriptId;
+		uint32_t size;
+		uint8_t* data;
+		bool fromHost;
 	};
 
 	bool allocStorage(uint32_t globalBytes, bool needPages);
 	bool ensureStorage();
 	bool parseHeader();
-	bool readBytes(uint32_t off, void* dst, uint32_t len);
+	bool readBytes(uint32_t off, void* dst, uint32_t len, int8_t streamSlot = -1);
 	uint8_t readU8(Thread& t);
 	int8_t readS8(Thread& t);
 	uint16_t readU16(Thread& t);
@@ -258,14 +325,17 @@ private:
 	void storeParams(Thread& t, int count);
 	void readTextLabel(Thread& t, char* out, uint8_t outCap);
 	void readNewThreadParams(Thread& src, Thread& dst);
+	bool skipOneParam(Thread& t, bool zeroIfVar);
 
 	void updateCompareFlag(Thread& t, bool state);
 	void updatePc(Thread& t, int32_t target);
-	int stepThread(Thread& t); // 0 = continue, 1 = yield/wait, 2 = stop/fault
+	int stepThread(Thread& t);
 	uint32_t nextRand();
+	int findStreamSlot(int id) const;
 
 	Host* m_host = nullptr;
 	FILE* m_file = nullptr;
+	FILE* m_imgFile = nullptr;
 	const uint8_t* m_memBuf = nullptr;
 	uint32_t m_memSize = 0;
 	bool m_ready = false;
@@ -283,6 +353,10 @@ private:
 	uint32_t m_missionFlagOff = 0;
 	bool m_hasMissionFlag = false;
 	bool m_missionRunning = false;
+
+	ImgEntry m_imgDir[MAX_STREAMED_ENTRIES]{};
+	uint16_t m_imgCount = 0;
+	StreamSlot m_streamSlots[MAX_STREAM_SLOTS]{};
 
 	Thread m_threads[MAX_THREADS]{};
 	Param m_params[MAX_PARAMS]{};

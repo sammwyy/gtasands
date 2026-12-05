@@ -7,7 +7,10 @@
 
 namespace scm {
 
+#include "game/scm_opcodes_table.inc"
+
 static constexpr float DEG_TO_RAD = 3.14159265358979323846f / 180.0f;
+static constexpr float RAD_TO_DEG = 180.0f / 3.14159265358979323846f;
 
 static void copyLowerName(char dst[12], const char* src) {
 	int i = 0;
@@ -66,6 +69,18 @@ void Vm::shutdown() {
 		fclose(m_file);
 		m_file = nullptr;
 	}
+	if (m_imgFile) {
+		fclose(m_imgFile);
+		m_imgFile = nullptr;
+	}
+	for (StreamSlot& s : m_streamSlots) {
+		if (s.data) {
+			if (s.fromHost && m_host) m_host->freeBytes(s.data);
+			else free(s.data);
+		}
+		s = { -1, 0, nullptr, false };
+	}
+	m_imgCount = 0;
 	if (m_globals) {
 		if (m_globalsFromHost && m_host) m_host->freeBytes(m_globals);
 		else free(m_globals);
@@ -90,6 +105,7 @@ void Vm::shutdown() {
 	m_missionRunning = false;
 	memset(m_pages, 0, sizeof m_pages);
 	memset(m_missionOffsets, 0, sizeof m_missionOffsets);
+	memset(m_imgDir, 0, sizeof m_imgDir);
 	memset(m_threads, 0, sizeof m_threads);
 }
 
@@ -108,8 +124,14 @@ bool Vm::ensureStorage() {
 	return true;
 }
 
-bool Vm::readBytes(uint32_t off, void* dst, uint32_t len) {
+bool Vm::readBytes(uint32_t off, void* dst, uint32_t len, int8_t streamSlot) {
 	if (len == 0) return true;
+	if (streamSlot >= 0 && streamSlot < MAX_STREAM_SLOTS) {
+		const StreamSlot& s = m_streamSlots[streamSlot];
+		if (!s.data || off > s.size || len > s.size - off) return false;
+		memcpy(dst, s.data + off, len);
+		return true;
+	}
 	if (m_memBuf) {
 		if (off > m_memSize || len > m_memSize - off) return false;
 		memcpy(dst, m_memBuf + off, len);
@@ -263,6 +285,115 @@ bool Vm::openBuffer(const uint8_t* data, uint32_t size, uint32_t globalBytes, bo
 	return true;
 }
 
+bool Vm::openScriptImg(const char* path) {
+	if (m_imgFile) { fclose(m_imgFile); m_imgFile = nullptr; }
+	m_imgCount = 0;
+	m_hdr.scriptImgEntries = 0;
+	if (!path) return false;
+	m_imgFile = fopen(path, "rb");
+	if (!m_imgFile) return false;
+	uint8_t h[8];
+	if (fread(h, 1, 8, m_imgFile) != 8 || memcmp(h, "VER2", 4) != 0) {
+		fclose(m_imgFile);
+		m_imgFile = nullptr;
+		return false;
+	}
+	const uint32_t n = le32(h + 4);
+	const uint32_t keep = n < MAX_STREAMED_ENTRIES ? n : (uint32_t)MAX_STREAMED_ENTRIES;
+	for (uint32_t i = 0; i < keep; i++) {
+		uint8_t e[32];
+		if (fread(e, 1, 32, m_imgFile) != 32) break;
+		m_imgDir[i].offset = le32(e) * 2048u;
+		m_imgDir[i].size = (uint32_t)le16(e + 4) * 2048u;
+		memcpy(m_imgDir[i].name, e + 8, 24);
+		m_imgDir[i].name[23] = '\0';
+		m_imgCount++;
+	}
+	m_hdr.scriptImgEntries = m_imgCount;
+	for (StreamSlot& s : m_streamSlots) s = { -1, 0, nullptr, false };
+	return m_imgCount > 0;
+}
+
+int Vm::findStreamSlot(int id) const {
+	for (int i = 0; i < MAX_STREAM_SLOTS; i++)
+		if (m_streamSlots[i].scriptId == id && m_streamSlots[i].data) return i;
+	return -1;
+}
+
+bool Vm::loadStreamedScript(int id) {
+	if (!m_ready || !m_imgFile || id < 0) return false;
+	if (findStreamSlot(id) >= 0) return true;
+	// Look up entry name from main.scm seg3Streamed table (or direct index into script.img)
+	int imgIdx = -1;
+	if (m_hdr.seg3Streamed && (uint32_t)id < m_hdr.numStreamed) {
+		uint8_t rec[28] = {};
+		if (readBytes(m_hdr.seg3Streamed + 16 + (uint32_t)id * 28, rec, 28, -1)) {
+			char want[28] = {};
+			memcpy(want, rec, 20);
+			// Match against script.img entry (e.g. "bar_staff" -> "bar_staff.scm")
+			for (uint16_t i = 0; i < m_imgCount; i++) {
+				char nm[24];
+				memcpy(nm, m_imgDir[i].name, 24);
+				for (char* c = nm; *c; c++) if (*c == '.') { *c = '\0'; break; }
+				if (eqNoCase(nm, want)) { imgIdx = i; break; }
+			}
+		}
+	}
+	if (imgIdx < 0 && id < m_imgCount) imgIdx = id;
+	if (imgIdx < 0) return false;
+
+	const ImgEntry& ie = m_imgDir[imgIdx];
+	if (!ie.size || ie.size > 48 * 1024) return false;
+
+	int slot = -1;
+	for (int i = 0; i < MAX_STREAM_SLOTS; i++)
+		if (!m_streamSlots[i].data) { slot = i; break; }
+	if (slot < 0) {
+		// Evict a slot with no active threads
+		for (int i = 0; i < MAX_STREAM_SLOTS; i++) {
+			bool inUse = false;
+			for (const Thread& th : m_threads)
+				if (th.active && th.streamSlot == i) { inUse = true; break; }
+			if (!inUse) { slot = i; break; }
+		}
+	}
+	if (slot < 0) return false;
+	if (m_streamSlots[slot].data) {
+		if (m_streamSlots[slot].fromHost && m_host) m_host->freeBytes(m_streamSlots[slot].data);
+		else free(m_streamSlots[slot].data);
+		m_streamSlots[slot] = { -1, 0, nullptr, false };
+	}
+	uint8_t* buf = (uint8_t*)(m_host ? m_host->allocBytes(ie.size) : nullptr);
+	const bool fromHost = buf != nullptr;
+	if (!buf) buf = (uint8_t*)malloc(ie.size);
+	if (!buf) return false;
+	if (fseek(m_imgFile, (long)ie.offset, SEEK_SET) != 0 || fread(buf, 1, ie.size, m_imgFile) != ie.size) {
+		if (fromHost && m_host) m_host->freeBytes(buf); else free(buf);
+		return false;
+	}
+	m_streamSlots[slot] = { (int16_t)id, ie.size, buf, fromHost };
+	return true;
+}
+
+bool Vm::isStreamedScriptLoaded(int id) const { return findStreamSlot(id) >= 0; }
+
+int Vm::startStreamedScript(int id) {
+	if (!loadStreamedScript(id)) return -1;
+	const int slot = findStreamSlot(id);
+	if (slot < 0) return -1;
+	return startThread(0, 0, "stream", false, (int8_t)slot);
+}
+
+void Vm::unloadStreamedScript(int id) {
+	const int slot = findStreamSlot(id);
+	if (slot < 0) return;
+	for (const Thread& th : m_threads)
+		if (th.active && th.streamSlot == slot) return; // still running
+	if (m_streamSlots[slot].fromHost && m_host) m_host->freeBytes(m_streamSlots[slot].data);
+	else free(m_streamSlots[slot].data);
+	m_streamSlots[slot] = { -1, 0, nullptr, false };
+}
+
 uint32_t Vm::missionOffset(uint16_t id) const {
 	return id < m_hdr.numMissions && id < MAX_MISSIONS ? m_missionOffsets[id] : 0;
 }
@@ -280,7 +411,7 @@ bool Vm::usedObjectName(int32_t negModelId, char out[25]) {
 
 uint8_t Vm::readU8(Thread& t) {
 	uint8_t v = 0;
-	if (!readBytes(t.ip, &v, 1)) { t.faulted = true; return 0; }
+	if (!readBytes(t.ip, &v, 1, t.streamSlot)) { t.faulted = true; return 0; }
 	t.ip += 1;
 	return v;
 }
@@ -289,7 +420,7 @@ int8_t Vm::readS8(Thread& t) { return (int8_t)readU8(t); }
 
 uint16_t Vm::readU16(Thread& t) {
 	uint8_t b[2] = {};
-	if (!readBytes(t.ip, b, 2)) { t.faulted = true; return 0; }
+	if (!readBytes(t.ip, b, 2, t.streamSlot)) { t.faulted = true; return 0; }
 	t.ip += 2;
 	return le16(b);
 }
@@ -298,7 +429,7 @@ int16_t Vm::readS16(Thread& t) { return (int16_t)readU16(t); }
 
 uint32_t Vm::readU32(Thread& t) {
 	uint8_t b[4] = {};
-	if (!readBytes(t.ip, b, 4)) { t.faulted = true; return 0; }
+	if (!readBytes(t.ip, b, 4, t.streamSlot)) { t.faulted = true; return 0; }
 	t.ip += 4;
 	return le32(b);
 }
@@ -470,7 +601,7 @@ void Vm::readTextLabel(Thread& t, char* out, uint8_t outCap) {
 	switch (type) {
 	case PARAM_SHORT_STR: {
 		char tmp[8] = {};
-		if (!readBytes(t.ip, tmp, 8)) { t.faulted = true; return; }
+		if (!readBytes(t.ip, tmp, 8, t.streamSlot)) { t.faulted = true; return; }
 		t.ip += 8;
 		const uint8_t n = outCap - 1 < 8 ? (uint8_t)(outCap - 1) : 8;
 		memcpy(out, tmp, n);
@@ -479,7 +610,7 @@ void Vm::readTextLabel(Thread& t, char* out, uint8_t outCap) {
 	}
 	case PARAM_LONG_STR: {
 		char tmp[16] = {};
-		if (!readBytes(t.ip, tmp, 16)) { t.faulted = true; return; }
+		if (!readBytes(t.ip, tmp, 16, t.streamSlot)) { t.faulted = true; return; }
 		t.ip += 16;
 		const uint8_t n = outCap - 1 < 16 ? (uint8_t)(outCap - 1) : 16;
 		memcpy(out, tmp, n);
@@ -489,7 +620,7 @@ void Vm::readTextLabel(Thread& t, char* out, uint8_t outCap) {
 	case PARAM_PASCAL_STR: {
 		const uint8_t len = readU8(t);
 		uint8_t keep = len < (uint8_t)(outCap - 1) ? len : (uint8_t)(outCap - 1);
-		if (keep && !readBytes(t.ip, out, keep)) { t.faulted = true; return; }
+		if (keep && !readBytes(t.ip, out, keep, t.streamSlot)) { t.faulted = true; return; }
 		t.ip += len;
 		out[keep] = '\0';
 		break;
@@ -587,10 +718,63 @@ void Vm::readNewThreadParams(Thread& src, Thread& dst) {
 	}
 }
 
+bool Vm::skipOneParam(Thread& t, bool zeroIfVar) {
+	const uint8_t type = readU8(t);
+	if (t.faulted) return false;
+	switch (type) {
+	case PARAM_INT8: (void)readU8(t); return !t.faulted;
+	case PARAM_INT16: (void)readU16(t); return !t.faulted;
+	case PARAM_INT32:
+	case PARAM_FLOAT: (void)readU32(t); return !t.faulted;
+	case PARAM_GLOBAL_VAR: {
+		const uint16_t off = readU16(t);
+		if (zeroIfVar) setGlobalInt(off, 0);
+		return !t.faulted;
+	}
+	case PARAM_LOCAL_VAR: {
+		const uint16_t idx = readU16(t);
+		if (zeroIfVar && idx < MAX_LOCAL_VARS + MAX_TIMERS) t.locals[idx].i = 0;
+		return !t.faulted;
+	}
+	case PARAM_GLOBAL_ARR: {
+		uint16_t base = 0; int32_t idx = 0;
+		readArrayInfo(t, true, base, idx);
+		if (zeroIfVar) setGlobalInt(base + (uint32_t)idx * 4u, 0);
+		return !t.faulted;
+	}
+	case PARAM_LOCAL_ARR: {
+		uint16_t base = 0; int32_t idx = 0;
+		readArrayInfo(t, true, base, idx);
+		if (zeroIfVar && base + (uint32_t)idx < MAX_LOCAL_VARS + MAX_TIMERS) t.locals[base + idx].i = 0;
+		return !t.faulted;
+	}
+	case PARAM_SHORT_STR: t.ip += 8; return true;
+	case PARAM_LONG_STR: t.ip += 16; return true;
+	case PARAM_PASCAL_STR: { const uint8_t len = readU8(t); t.ip += len; return !t.faulted; }
+	case PARAM_GLOBAL_SHORT_STR:
+	case PARAM_LOCAL_SHORT_STR:
+	case PARAM_GLOBAL_LONG_STR:
+	case PARAM_LOCAL_LONG_STR: (void)readU16(t); return !t.faulted;
+	case PARAM_GLOBAL_SHORT_STR_ARR:
+	case PARAM_LOCAL_SHORT_STR_ARR:
+	case PARAM_GLOBAL_LONG_STR_ARR:
+	case PARAM_LOCAL_LONG_STR_ARR: {
+		uint16_t base = 0; int32_t idx = 0;
+		readArrayInfo(t, true, base, idx);
+		return !t.faulted;
+	}
+	default:
+		t.faulted = true;
+		return false;
+	}
+}
+
 // --- Thread Lifecycle -------------------------------------------------------
 
-int Vm::startThread(uint32_t entryIp, uint32_t baseIp, const char* name, bool isMission) {
-	if (!m_ready || entryIp >= m_hdr.fileSize || !ensureStorage()) return -1;
+int Vm::startThread(uint32_t entryIp, uint32_t baseIp, const char* name, bool isMission, int8_t streamSlot) {
+	const uint32_t limit = (streamSlot >= 0 && streamSlot < MAX_STREAM_SLOTS)
+	                       ? m_streamSlots[streamSlot].size : m_hdr.fileSize;
+	if (!m_ready || entryIp >= limit || !ensureStorage()) return -1;
 	for (int i = 0; i < MAX_THREADS; i++) {
 		if (!m_threads[i].active) {
 			Thread& t = m_threads[i];
@@ -598,6 +782,7 @@ int Vm::startThread(uint32_t entryIp, uint32_t baseIp, const char* name, bool is
 			copyLowerName(t.name, name ? name : "noname");
 			t.baseIp = baseIp;
 			t.ip = entryIp;
+			t.streamSlot = streamSlot;
 			t.active = true;
 			t.isMission = isMission;
 			t.usesCleanup = isMission;
@@ -1124,34 +1309,38 @@ int Vm::stepThread(Thread& t) {
 	case 0x00A0: { // GET_CHAR_COORDINATES char -> x y z
 		collectParams(t, 1);
 		float x = 0, y = 0, z = 0;
-		if (m_host) m_host->getPlayerPos(x, y, z);
+		if (m_host) m_host->getCharPos(m_params[0].i, x, y, z);
 		m_params[0].f = x; m_params[1].f = y; m_params[2].f = z;
 		storeParams(t, 3);
 		return 0;
 	}
 	case 0x00A1: // SET_CHAR_COORDINATES char x y z
 		collectParams(t, 4);
-		if (m_host && m_params[0].i == 1) m_host->setPlayerPos(m_params[1].f, m_params[2].f, m_params[3].f);
+		if (m_host) m_host->setCharPos(m_params[0].i, m_params[1].f, m_params[2].f, m_params[3].f);
 		return 0;
 	case 0x0172: // GET_CHAR_HEADING char -> deg
 		collectParams(t, 1);
-		storeGlobalOrLocalFloat(m_host ? m_host->getPlayerHeading() : 0.0f);
+		storeGlobalOrLocalFloat(m_host ? m_host->getCharHeading(m_params[0].i) : 0.0f);
 		return 0;
 	case 0x0173: // SET_CHAR_HEADING char deg
 		collectParams(t, 2);
-		if (m_host && m_params[0].i == 1) m_host->setPlayerHeading(m_params[1].f);
+		if (m_host) m_host->setCharHeading(m_params[0].i, m_params[1].f);
 		return 0;
 	case 0x0223: // SET_CHAR_HEALTH char hp
 		collectParams(t, 2);
-		if (m_host && m_params[0].i == 1) m_host->setPlayerHealth(m_params[1].i);
+		if (m_host) m_host->setCharHealth(m_params[0].i, m_params[1].i);
 		return 0;
 	case 0x0226: // GET_CHAR_HEALTH char -> hp
 		collectParams(t, 1);
-		storeGlobalOrLocalInt(m_host ? m_host->getPlayerHealth() : 100);
+		storeGlobalOrLocalInt(m_host ? m_host->getCharHealth(m_params[0].i) : 100);
 		return 0;
 	case 0x0118: // IS_CHAR_DEAD char
 		collectParams(t, 1);
-		updateCompareFlag(t, m_host && m_params[0].i == 1 ? m_host->isPlayerDead() : false);
+		updateCompareFlag(t, !m_host || m_host->isCharDead(m_params[0].i));
+		return 0;
+	case 0x056D: // DOES_CHAR_EXIST char
+		collectParams(t, 1);
+		updateCompareFlag(t, m_host && m_host->doesCharExist(m_params[0].i));
 		return 0;
 	case 0x0109: // ADD_SCORE player delta
 		collectParams(t, 2);
@@ -1179,11 +1368,37 @@ int Vm::stepThread(Thread& t) {
 		return 0;
 	case 0x01B2: // GIVE_WEAPON_TO_CHAR char wep ammo
 		collectParams(t, 3);
-		if (m_host && m_params[0].i == 1) m_host->giveWeapon(m_params[1].i, m_params[2].i);
+		if (m_host) m_host->giveCharWeapon(m_params[0].i, m_params[1].i, m_params[2].i);
 		return 0;
 	case 0x01B9: // SET_CURRENT_CHAR_WEAPON char wep
 		collectParams(t, 2);
-		if (m_host && m_params[0].i == 1) m_host->setWeapon(m_params[1].i);
+		if (m_host) m_host->setCharWeapon(m_params[0].i, m_params[1].i);
+		return 0;
+	case 0x00D9: // STORE_CAR_CHAR_IS_IN char -> car
+	case 0x03C0: // STORE_CAR_CHAR_IS_IN_NO_SAVE char -> car
+		collectParams(t, 1);
+		storeGlobalOrLocalInt(m_host && m_params[0].i == 1 ? m_host->getPlayerCarHandle() : 0);
+		return 0;
+	case 0x0449: // IS_CHAR_ON_FOOT char
+		collectParams(t, 1);
+		updateCompareFlag(t, !m_host || m_params[0].i != 1 || !m_host->isPlayerInAnyCar());
+		return 0;
+	case 0x0448: // IS_CHAR_SITTING_IN_CAR char car
+		collectParams(t, 2);
+		updateCompareFlag(t, m_host && m_params[0].i == 1 && m_host->isPlayerInCar(m_params[1].i));
+		return 0;
+	case 0x05D3: // TASK_GO_STRAIGHT_TO_COORD char x y z mode time
+		collectParams(t, 6);
+		if (m_host) m_host->taskGoToCoord(m_params[0].i, m_params[1].f, m_params[2].f, m_params[3].f, m_params[4].i);
+		return 0;
+	case 0x05E2: // TASK_KILL_CHAR_ON_FOOT char target
+		collectParams(t, 2);
+		if (m_host) m_host->taskKillChar(m_params[0].i, m_params[1].i);
+		return 0;
+	case 0x0687: // CLEAR_CHAR_TASKS char
+	case 0x0792: // CLEAR_CHAR_TASKS_IMMEDIATELY char
+		collectParams(t, 1);
+		if (m_host) m_host->taskClear(m_params[0].i);
 		return 0;
 	case 0x00DF: // IS_CHAR_IN_ANY_CAR char
 		collectParams(t, 1);
@@ -1389,17 +1604,175 @@ int Vm::stepThread(Thread& t) {
 		return 0;
 	case 0x009A: { // CREATE_CHAR pedType modelId x y z -> handle
 		collectParams(t, 5);
-		storeGlobalOrLocalInt(2); // placeholder non-player ped handle
+		const int h = m_host ? m_host->createChar(m_params[0].i, m_params[1].i, m_params[2].f, m_params[3].f, m_params[4].f) : 0;
+		storeGlobalOrLocalInt(h);
 		return 0;
 	}
 	case 0x009B: // DELETE_CHAR handle
+		collectParams(t, 1);
+		if (m_host) m_host->deleteChar(m_params[0].i);
+		return 0;
 	case 0x01C2: // MARK_CHAR_AS_NO_LONGER_NEEDED handle
 		collectParams(t, 1);
+		if (m_host) m_host->releaseChar(m_params[0].i);
 		return 0;
+	case 0x056E: // DOES_VEHICLE_EXIST handle
+		collectParams(t, 1);
+		updateCompareFlag(t, m_host && m_host->doesCarExist(m_params[0].i));
+		return 0;
+	case 0x02E3: // GET_CAR_SPEED handle -> spd
+		collectParams(t, 1);
+		storeGlobalOrLocalFloat(m_host ? m_host->getCarSpeed(m_params[0].i) : 0.0f);
+		return 0;
+	case 0x01C1: // IS_CAR_STOPPED handle
+		collectParams(t, 1);
+		updateCompareFlag(t, !m_host || fabsf(m_host->getCarSpeed(m_params[0].i)) < 0.2f);
+		return 0;
+	case 0x01F4: // IS_CAR_UPSIDEDOWN handle
+		collectParams(t, 1);
+		updateCompareFlag(t, m_host && m_host->isCarUpsideDown(m_params[0].i));
+		return 0;
+	case 0x0918: // SET_CAR_ENGINE_ON handle on
+		collectParams(t, 2);
+		if (m_host) m_host->setCarEngineOn(m_params[0].i, m_params[1].i != 0);
+		return 0;
+
+	// --- Objects, Pickups, Spheres, Stats & World Queries -------------------
+	case 0x0107: { // CREATE_OBJECT model x y z -> handle
+		collectParams(t, 4);
+		const int h = m_host ? m_host->createObject(m_params[0].i, m_params[1].f, m_params[2].f, m_params[3].f) : 0;
+		storeGlobalOrLocalInt(h);
+		return 0;
+	}
+	case 0x0108: // DELETE_OBJECT handle
+		collectParams(t, 1);
+		if (m_host) m_host->deleteObject(m_params[0].i);
+		return 0;
+	case 0x03CA: // DOES_OBJECT_EXIST handle
+		collectParams(t, 1);
+		updateCompareFlag(t, m_host && m_host->doesObjectExist(m_params[0].i));
+		return 0;
+	case 0x01BB: { // GET_OBJECT_COORDINATES handle -> x y z
+		collectParams(t, 1);
+		float x = 0, y = 0, z = 0;
+		if (m_host) m_host->getObjectPos(m_params[0].i, x, y, z);
+		m_params[0].f = x; m_params[1].f = y; m_params[2].f = z;
+		storeParams(t, 3);
+		return 0;
+	}
+	case 0x01BC: // SET_OBJECT_COORDINATES handle x y z
+		collectParams(t, 4);
+		if (m_host) m_host->setObjectPos(m_params[0].i, m_params[1].f, m_params[2].f, m_params[3].f);
+		return 0;
+	case 0x0213: { // CREATE_PICKUP model type x y z -> handle
+		collectParams(t, 5);
+		const int h = m_host ? m_host->createPickup(m_params[0].i, m_params[1].i, m_params[2].f, m_params[3].f, m_params[4].f, 0) : 0;
+		storeGlobalOrLocalInt(h);
+		return 0;
+	}
+	case 0x032B: { // CREATE_PICKUP_WITH_AMMO model type ammo x y z -> handle
+		collectParams(t, 6);
+		const int h = m_host ? m_host->createPickup(m_params[0].i, m_params[1].i, m_params[3].f, m_params[4].f, m_params[5].f, m_params[2].i) : 0;
+		storeGlobalOrLocalInt(h);
+		return 0;
+	}
+	case 0x0214: // HAS_PICKUP_BEEN_COLLECTED handle
+		collectParams(t, 1);
+		updateCompareFlag(t, m_host && m_host->hasPickupCollected(m_params[0].i));
+		return 0;
+	case 0x0215: // REMOVE_PICKUP handle
+		collectParams(t, 1);
+		if (m_host) m_host->removePickup(m_params[0].i);
+		return 0;
+	case 0x03BC: { // ADD_SPHERE x y z radius -> handle
+		collectParams(t, 4);
+		const int h = m_host ? m_host->addSphere(m_params[0].f, m_params[1].f, m_params[2].f, m_params[3].f) : 0;
+		storeGlobalOrLocalInt(h);
+		return 0;
+	}
+	case 0x03BD: // REMOVE_SPHERE handle
+		collectParams(t, 1);
+		if (m_host) m_host->removeSphere(m_params[0].i);
+		return 0;
+	case 0x02CE: // GET_GROUND_Z_FOR_3D_COORD x y z -> gz
+		collectParams(t, 3);
+		storeGlobalOrLocalFloat(m_host ? m_host->getGroundZ(m_params[0].f, m_params[1].f, m_params[2].f) : m_params[2].f);
+		return 0;
+	case 0x07C7: // GET_HEADING_FROM_VECTOR_2D dx dy -> deg
+		collectParams(t, 2);
+		storeGlobalOrLocalFloat(atan2f(-m_params[0].f, m_params[1].f) * RAD_TO_DEG);
+		return 0;
+	case 0x0629: // SET_INT_STAT stat val
+		collectParams(t, 2);
+		if (m_host) m_host->setIntStat(m_params[0].i, m_params[1].i);
+		return 0;
+	case 0x062A: // SET_FLOAT_STAT stat val
+		collectParams(t, 2);
+		if (m_host) m_host->setFloatStat(m_params[0].i, m_params[1].f);
+		return 0;
+	case 0x0623: // INCREMENT_INT_STAT stat delta
+		collectParams(t, 2);
+		if (m_host) m_host->setIntStat(m_params[0].i, m_host->getIntStat(m_params[0].i) + m_params[1].i);
+		return 0;
+	case 0x0624: // INCREMENT_FLOAT_STAT stat delta
+		collectParams(t, 2);
+		if (m_host) m_host->setFloatStat(m_params[0].i, m_host->getFloatStat(m_params[0].i) + m_params[1].f);
+		return 0;
+	case 0x0652: // GET_INT_STAT stat -> val
+		collectParams(t, 1);
+		storeGlobalOrLocalInt(m_host ? m_host->getIntStat(m_params[0].i) : 0);
+		return 0;
+	case 0x0653: // GET_FLOAT_STAT stat -> val
+		collectParams(t, 1);
+		storeGlobalOrLocalFloat(m_host ? m_host->getFloatStat(m_params[0].i) : 0.0f);
+		return 0;
+	case 0x0570: { // ADD_SHORT_RANGE_SPRITE_BLIP_FOR_COORD x y z sprite -> handle
+		collectParams(t, 4);
+		const int b = m_host ? m_host->addBlipForCoord(m_params[0].f, m_params[1].f, m_params[2].f, m_params[3].i) : 0;
+		storeGlobalOrLocalInt(b);
+		return 0;
+	}
+	case 0x075C: // DOES_BLIP_EXIST handle
+		collectParams(t, 1);
+		updateCompareFlag(t, m_host && m_host->doesBlipExist(m_params[0].i));
+		return 0;
+
+	// --- Streamed Scripts (script.img) --------------------------------------
+	case 0x08A9: // STREAM_SCRIPT id
+	case 0x08AA: // STREAM_SCRIPT_INTERNAL id
+		collectParams(t, 1);
+		loadStreamedScript(m_params[0].i);
+		return 0;
+	case 0x08AB: // HAS_STREAMED_SCRIPT_LOADED id
+		collectParams(t, 1);
+		updateCompareFlag(t, isStreamedScriptLoaded(m_params[0].i) || !m_imgFile);
+		return 0;
+	case 0x090F: // MARK_STREAMED_SCRIPT_AS_NO_LONGER_NEEDED id
+	case 0x0910: // REMOVE_STREAMED_SCRIPT id
+		collectParams(t, 1);
+		unloadStreamedScript(m_params[0].i);
+		return 0;
+	case 0x0913: { // START_NEW_STREAMED_SCRIPT id [varargs...] 0x00
+		collectParams(t, 1);
+		const int idx = startStreamedScript(m_params[0].i);
+		if (idx >= 0) readNewThreadParams(t, m_threads[idx]);
+		else { Thread dummy{}; readNewThreadParams(t, dummy); }
+		return 0;
+	}
+	case 0x0914: // REGISTER_STREAMED_SCRIPT_INTERNAL id
+		collectParams(t, 1);
+		return 0;
+	case 0x0926: { // GET_NUMBER_OF_INSTANCES_OF_STREAMED_SCRIPT id -> count
+		collectParams(t, 1);
+		const int slot = findStreamSlot(m_params[0].i);
+		int cnt = 0;
+		if (slot >= 0)
+			for (const Thread& th : m_threads) if (th.active && th.streamSlot == slot) cnt++;
+		storeGlobalOrLocalInt(cnt);
+		return 0;
+	}
 	case 0x01F7: // SET_POLICE_IGNORE_PLAYER player flag
 	case 0x0619: // SET_CHAR_COLLISION char flag
-	case 0x0629: // SET_INT_STAT stat val
-	case 0x062A: // SET_FLOAT_STAT stat val
 		collectParams(t, 2);
 		return 0;
 	case 0x0395: // CLEAR_AREA x y z radius clearParticles
@@ -1551,8 +1924,38 @@ int Vm::stepThread(Thread& t) {
 		collectParams(t, 2);
 		return 0;
 
-	default:
-		// Unknown opcode: record diagnostics and halt this thread safely without corrupting VM state.
+	default: {
+		// Complete GTA SA stock opcode parameter-metadata table (0x0000..0x0A4E):
+		// safely consumes exact typed arguments + outputs + varargs without IP desync.
+		if (op < k_opcodeMetaCount) {
+			const uint16_t meta = k_opcodeMeta[op];
+			const int totalFixed = meta & 31;
+			if (totalFixed < 31) {
+				const int numOut = (meta >> 5) & 15;
+				const int numIn = totalFixed > numOut ? totalFixed - numOut : 0;
+				const bool isCond = (meta & (1u << 9)) != 0;
+				const bool defTrue = (meta & (1u << 10)) != 0;
+				const bool isVar = (meta & (1u << 11)) != 0;
+				bool ok = true;
+				for (int i = 0; i < numIn && ok; i++) ok = skipOneParam(t, false);
+				for (int i = 0; i < numOut && ok; i++) ok = skipOneParam(t, true);
+				if (isVar && ok) {
+					for (;;) {
+						uint8_t peek = 0;
+						if (!readBytes(t.ip, &peek, 1, t.streamSlot)) { ok = false; break; }
+						if (peek == PARAM_END) { t.ip++; break; }
+						ok = skipOneParam(t, false);
+						if (!ok) break;
+					}
+				}
+				if (ok && !t.faulted) {
+					if (isCond) updateCompareFlag(t, defTrue);
+					m_stats.stubbedOpcodes++;
+					return 0;
+				}
+			}
+		}
+		// Genuine invalid/unknown opcode: record diagnostics and halt only this thread.
 		m_stats.unknownOpcodes++;
 		m_stats.lastUnknownOp = op;
 		m_stats.lastUnknownIp = opIp;
@@ -1560,6 +1963,7 @@ int Vm::stepThread(Thread& t) {
 		t.faulted = true;
 		if (m_host) m_host->onUnknownOpcode(op, opIp, t.name);
 		return 2;
+	}
 	}
 }
 

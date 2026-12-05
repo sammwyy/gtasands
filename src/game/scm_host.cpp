@@ -1,10 +1,12 @@
 #include "game/scm_host.h"
 
 #include <math.h>
+#include <nds.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "audio/aestream.h"
+#include "game/collision.h"
 #include "game/cutscene.h"
 #include "game/entryexits.h"
 #include "game/hud/chud.h"
@@ -25,8 +27,13 @@ namespace scm_host {
 
 static constexpr float RAD_TO_DEG = 180.0f / 3.14159265358979323846f;
 static constexpr float DEG_TO_RAD = 3.14159265358979323846f / 180.0f;
-static constexpr int MAX_SCRIPT_CARS = 8;
+static constexpr int MAX_SCRIPT_CARS = 12;
+static constexpr int MAX_SCRIPT_PEDS = 16;
+static constexpr int MAX_SCRIPT_OBJECTS = 16;
+static constexpr int MAX_SCRIPT_PICKUPS = 16;
+static constexpr int MAX_SCRIPT_SPHERES = 8;
 static constexpr int MAX_SCRIPT_BLIPS = 14; // radar slots 0..13 (slot 15 = missions.cpp)
+static constexpr int MAX_STATS = 256;
 
 struct BlipSlot {
 	bool used;
@@ -35,13 +42,68 @@ struct BlipSlot {
 	uint8_t r, g, b;
 };
 
+struct ScriptPed {
+	bool used;
+	int pedType, modelId;
+	float x, y, z, heading;
+	int health;
+	int weapon, ammo;
+	bool hasGoal;
+	float gx, gy, gz;
+};
+
+struct ScriptObj {
+	bool used;
+	int modelId;
+	float x, y, z;
+};
+
+struct ScriptPickup {
+	bool used;
+	bool collected;
+	int modelId, type, ammo;
+	float x, y, z;
+};
+
+struct ScriptSphere {
+	bool used;
+	float x, y, z, radius;
+};
+
 static scm::Vm s_vm;
-static int s_cars[MAX_SCRIPT_CARS]; // script handle (1-based) -> veh id (-1 = empty)
+static int s_cars[MAX_SCRIPT_CARS];
+static ScriptPed s_peds[MAX_SCRIPT_PEDS];
+static ScriptObj s_objs[MAX_SCRIPT_OBJECTS];
+static ScriptPickup s_pickups[MAX_SCRIPT_PICKUPS];
+static ScriptSphere s_spheres[MAX_SCRIPT_SPHERES];
 static BlipSlot s_blips[MAX_SCRIPT_BLIPS];
+static int32_t s_intStats[MAX_STATS];
+static float s_floatStats[MAX_STATS];
 static char s_text[96];
 static uint32_t s_textUntil;
 static uint32_t s_lastVbl;
 static bool s_controlOn = true;
+
+static int pickupModelToWeapon(int modelId) {
+	switch (modelId) {
+	case 336: return player::WEAPON_BASEBALLBAT;
+	case 346: return player::WEAPON_PISTOL;
+	case 348: return player::WEAPON_DESERT_EAGLE;
+	case 349: return player::WEAPON_SHOTGUN;
+	case 351: return player::WEAPON_SPAS12;
+	case 352: return player::WEAPON_MICRO_UZI;
+	case 353: return player::WEAPON_MP5;
+	case 355: return player::WEAPON_AK47;
+	case 356: return player::WEAPON_M4;
+	case 358: return player::WEAPON_SNIPERRIFLE;
+	case 359: return player::WEAPON_RLAUNCHER;
+	case 342: return player::WEAPON_GRENADE;
+	case 344: return player::WEAPON_MOLOTOV;
+	case 365: return player::WEAPON_SPRAYCAN;
+	case 371: return player::WEAPON_PARACHUTE;
+	default: return 0;
+	}
+}
 
 class DsHost final : public scm::Host {
 public:
@@ -57,21 +119,12 @@ public:
 		hud::log("scm: unknown op 0x%04X @ %lu (%s)", op, (unsigned long)ip, tn ? tn : "?");
 	}
 
-	void setPlayerPos(float x, float y, float z) override {
-		player::teleport(x, y, z, player::g.heading);
-	}
-	void getPlayerPos(float& x, float& y, float& z) override {
-		x = player::g.x; y = player::g.y; z = player::g.z;
-	}
-	void setPlayerHeading(float deg) override {
-		player::g.heading = deg * DEG_TO_RAD;
-	}
-	float getPlayerHeading() override {
-		return player::g.heading * RAD_TO_DEG;
-	}
-	void setPlayerHealth(int hp) override {
-		player::g.health = (float)hp;
-	}
+	// Player
+	void setPlayerPos(float x, float y, float z) override { player::teleport(x, y, z, player::g.heading); }
+	void getPlayerPos(float& x, float& y, float& z) override { x = player::g.x; y = player::g.y; z = player::g.z; }
+	void setPlayerHeading(float deg) override { player::g.heading = deg * DEG_TO_RAD; }
+	float getPlayerHeading() override { return player::g.heading * RAD_TO_DEG; }
+	void setPlayerHealth(int hp) override { player::g.health = (float)hp; }
 	int getPlayerHealth() override { return (int)player::g.health; }
 	bool isPlayerDead() override { return player::g.health <= 0.0f; }
 	void setPlayerControl(bool on) override { s_controlOn = on; }
@@ -80,9 +133,7 @@ public:
 	void setWanted(int level, bool noDrop) override {
 		if (!noDrop || level > player::g.wantedLevel) player::setWantedLevel(level);
 	}
-	void giveWeapon(int weaponId, int ammo) override {
-		player::giveWeapon(weaponId, ammo);
-	}
+	void giveWeapon(int weaponId, int ammo) override { player::giveWeapon(weaponId, ammo); }
 	bool isPlayerInAnyCar() override { return player::driving(); }
 	bool isPlayerInCar(int carHandle) override {
 		if (carHandle < 1 || carHandle > MAX_SCRIPT_CARS) return false;
@@ -93,10 +144,16 @@ public:
 		const veh::Vehicle* v = player::driving() ? veh::get(player::vehicleId()) : nullptr;
 		return v && v->modelId == modelId;
 	}
+	int getPlayerCarHandle() override {
+		if (!player::driving()) return 0;
+		const int vid = player::vehicleId();
+		for (int i = 0; i < MAX_SCRIPT_CARS; i++)
+			if (s_cars[i] == vid) return i + 1;
+		return 0;
+	}
 	void warpPlayerIntoCar(int carHandle) override {
 		if (carHandle < 1 || carHandle > MAX_SCRIPT_CARS) return;
-		const int id = s_cars[carHandle - 1];
-		if (id >= 0) player::enterVehicleNow(id);
+		if (s_cars[carHandle - 1] >= 0) player::enterVehicleNow(s_cars[carHandle - 1]);
 	}
 	bool isButtonPressed(int pad, int buttonId) override {
 		if (pad != 0) return false;
@@ -112,6 +169,85 @@ public:
 		}
 	}
 
+	// Script Characters (player = 1, script NPCs = 100..115)
+	int createChar(int pedType, int modelId, float x, float y, float z) override {
+		for (int i = 0; i < MAX_SCRIPT_PEDS; i++) {
+			if (s_peds[i].used) continue;
+			s_peds[i] = { true, pedType, modelId, x, y, z, 0.0f, 100, 0, 0, false, 0, 0, 0 };
+			return 100 + i;
+		}
+		return 0;
+	}
+	void deleteChar(int handle) override {
+		if (handle >= 100 && handle < 100 + MAX_SCRIPT_PEDS) s_peds[handle - 100].used = false;
+	}
+	void releaseChar(int handle) override { deleteChar(handle); }
+	bool doesCharExist(int handle) override {
+		if (handle == 1) return true;
+		return handle >= 100 && handle < 100 + MAX_SCRIPT_PEDS && s_peds[handle - 100].used;
+	}
+	bool isCharDead(int handle) override {
+		if (handle == 1) return isPlayerDead();
+		if (handle >= 100 && handle < 100 + MAX_SCRIPT_PEDS)
+			return !s_peds[handle - 100].used || s_peds[handle - 100].health <= 0;
+		return true;
+	}
+	bool getCharPos(int handle, float& x, float& y, float& z) override {
+		if (handle == 1) { getPlayerPos(x, y, z); return true; }
+		if (handle >= 100 && handle < 100 + MAX_SCRIPT_PEDS && s_peds[handle - 100].used) {
+			const ScriptPed& p = s_peds[handle - 100];
+			x = p.x; y = p.y; z = p.z;
+			return true;
+		}
+		x = y = z = 0.0f;
+		return false;
+	}
+	void setCharPos(int handle, float x, float y, float z) override {
+		if (handle == 1) { setPlayerPos(x, y, z); return; }
+		if (handle >= 100 && handle < 100 + MAX_SCRIPT_PEDS && s_peds[handle - 100].used) {
+			s_peds[handle - 100].x = x; s_peds[handle - 100].y = y; s_peds[handle - 100].z = z;
+		}
+	}
+	float getCharHeading(int handle) override {
+		if (handle == 1) return getPlayerHeading();
+		if (handle >= 100 && handle < 100 + MAX_SCRIPT_PEDS && s_peds[handle - 100].used)
+			return s_peds[handle - 100].heading;
+		return 0.0f;
+	}
+	void setCharHeading(int handle, float deg) override {
+		if (handle == 1) { setPlayerHeading(deg); return; }
+		if (handle >= 100 && handle < 100 + MAX_SCRIPT_PEDS && s_peds[handle - 100].used)
+			s_peds[handle - 100].heading = deg;
+	}
+	int getCharHealth(int handle) override {
+		if (handle == 1) return getPlayerHealth();
+		if (handle >= 100 && handle < 100 + MAX_SCRIPT_PEDS && s_peds[handle - 100].used)
+			return s_peds[handle - 100].health;
+		return 0;
+	}
+	void setCharHealth(int handle, int hp) override {
+		if (handle == 1) { setPlayerHealth(hp); return; }
+		if (handle >= 100 && handle < 100 + MAX_SCRIPT_PEDS && s_peds[handle - 100].used)
+			s_peds[handle - 100].health = hp;
+	}
+	void giveCharWeapon(int handle, int wep, int ammo) override {
+		if (handle == 1) { giveWeapon(wep, ammo); return; }
+		if (handle >= 100 && handle < 100 + MAX_SCRIPT_PEDS && s_peds[handle - 100].used) {
+			s_peds[handle - 100].weapon = wep; s_peds[handle - 100].ammo = ammo;
+		}
+	}
+	void taskGoToCoord(int handle, float x, float y, float z, int mode) override {
+		(void)mode;
+		if (handle >= 100 && handle < 100 + MAX_SCRIPT_PEDS && s_peds[handle - 100].used) {
+			s_peds[handle - 100].hasGoal = true;
+			s_peds[handle - 100].gx = x; s_peds[handle - 100].gy = y; s_peds[handle - 100].gz = z;
+		}
+	}
+	void taskClear(int handle) override {
+		if (handle >= 100 && handle < 100 + MAX_SCRIPT_PEDS) s_peds[handle - 100].hasGoal = false;
+	}
+
+	// Vehicles
 	int createCar(int modelId, float x, float y, float z) override {
 		const int idx = vehdata::findModel(modelId);
 		if (idx < 0) return 0;
@@ -126,13 +262,17 @@ public:
 	}
 	void deleteCar(int handle) override {
 		if (handle < 1 || handle > MAX_SCRIPT_CARS) return;
-		const int id = s_cars[handle - 1];
-		if (id >= 0) veh::remove(id);
+		if (s_cars[handle - 1] >= 0) veh::remove(s_cars[handle - 1]);
 		s_cars[handle - 1] = -1;
 	}
 	void releaseCar(int handle) override {
 		if (handle < 1 || handle > MAX_SCRIPT_CARS) return;
 		s_cars[handle - 1] = -1;
+	}
+	bool doesCarExist(int handle) override {
+		if (handle < 1 || handle > MAX_SCRIPT_CARS) return false;
+		const veh::Vehicle* v = veh::get(s_cars[handle - 1]);
+		return v && v->status != veh::STATUS_FREE;
 	}
 	bool isCarDead(int handle) override {
 		if (handle < 1 || handle > MAX_SCRIPT_CARS) return true;
@@ -174,18 +314,80 @@ public:
 		if (handle < 1 || handle > MAX_SCRIPT_CARS) return;
 		if (s_cars[handle - 1] >= 0) veh::setHealth(s_cars[handle - 1], (float)hp);
 	}
+	float getCarSpeed(int handle) override {
+		if (handle < 1 || handle > MAX_SCRIPT_CARS) return 0.0f;
+		const veh::Vehicle* v = veh::get(s_cars[handle - 1]);
+		return v ? fabsf(v->speedFwd) * 50.0f : 0.0f;
+	}
+	bool isCarUpsideDown(int handle) override {
+		if (handle < 1 || handle > MAX_SCRIPT_CARS) return false;
+		const veh::Vehicle* v = veh::get(s_cars[handle - 1]);
+		return v && v->up[2] < -0.5f;
+	}
+	void setCarEngineOn(int handle, bool on) override {
+		if (handle < 1 || handle > MAX_SCRIPT_CARS) return;
+		veh::Vehicle* v = veh::get(s_cars[handle - 1]);
+		if (v) v->engineOn = on;
+	}
 	void explodeCar(int handle) override {
 		if (handle < 1 || handle > MAX_SCRIPT_CARS) return;
 		if (s_cars[handle - 1] >= 0) veh::blowUp(s_cars[handle - 1]);
 	}
 
-	void setTimeOfDay(int h, int m) override {
-		player::setClock((unsigned)(h % 24), (unsigned)(m % 60));
+	// Objects, Pickups & Mission Spheres
+	int createObject(int modelId, float x, float y, float z) override {
+		for (int i = 0; i < MAX_SCRIPT_OBJECTS; i++) {
+			if (s_objs[i].used) continue;
+			s_objs[i] = { true, modelId, x, y, z };
+			return i + 1;
+		}
+		return 0;
 	}
-	void getTimeOfDay(int& h, int& m) override {
-		h = (int)player::g_clockH;
-		m = (int)player::g_clockM;
+	void deleteObject(int handle) override {
+		if (handle >= 1 && handle <= MAX_SCRIPT_OBJECTS) s_objs[handle - 1].used = false;
 	}
+	bool doesObjectExist(int handle) override {
+		return handle >= 1 && handle <= MAX_SCRIPT_OBJECTS && s_objs[handle - 1].used;
+	}
+	bool getObjectPos(int handle, float& x, float& y, float& z) override {
+		if (!doesObjectExist(handle)) { x = y = z = 0.0f; return false; }
+		x = s_objs[handle - 1].x; y = s_objs[handle - 1].y; z = s_objs[handle - 1].z;
+		return true;
+	}
+	void setObjectPos(int handle, float x, float y, float z) override {
+		if (doesObjectExist(handle)) {
+			s_objs[handle - 1].x = x; s_objs[handle - 1].y = y; s_objs[handle - 1].z = z;
+		}
+	}
+	int createPickup(int modelId, int type, float x, float y, float z, int ammo) override {
+		for (int i = 0; i < MAX_SCRIPT_PICKUPS; i++) {
+			if (s_pickups[i].used) continue;
+			s_pickups[i] = { true, false, modelId, type, ammo, x, y, z };
+			return i + 1;
+		}
+		return 0;
+	}
+	bool hasPickupCollected(int handle) override {
+		return handle >= 1 && handle <= MAX_SCRIPT_PICKUPS && s_pickups[handle - 1].collected;
+	}
+	void removePickup(int handle) override {
+		if (handle >= 1 && handle <= MAX_SCRIPT_PICKUPS) s_pickups[handle - 1].used = false;
+	}
+	int addSphere(float x, float y, float z, float radius) override {
+		for (int i = 0; i < MAX_SCRIPT_SPHERES; i++) {
+			if (s_spheres[i].used) continue;
+			s_spheres[i] = { true, x, y, z, radius > 0.3f ? radius : 1.5f };
+			return i + 1;
+		}
+		return 0;
+	}
+	void removeSphere(int handle) override {
+		if (handle >= 1 && handle <= MAX_SCRIPT_SPHERES) s_spheres[handle - 1].used = false;
+	}
+
+	// World, Time, Weather, Area, Ground-Z, Stats & Entry-Exits
+	void setTimeOfDay(int h, int m) override { player::setClock((unsigned)(h % 24), (unsigned)(m % 60)); }
+	void getTimeOfDay(int& h, int& m) override { h = (int)player::g_clockH; m = (int)player::g_clockM; }
 	void forceWeather(int w, bool now) override {
 		if (w < 0 || w > 22) return;
 		if (now) weather::forceWeatherNow((weather::Type)w);
@@ -194,7 +396,28 @@ public:
 	void releaseWeather() override { weather::releaseWeather(); }
 	void setArea(int area) override { world::setArea(area); }
 	int getArea() override { return world::area(); }
+	float getGroundZ(float x, float y, float z) override {
+		col::Hit h{};
+		if (col::available() && col::groundAt(x, y, z + 5.0f, z - 80.0f, h)) return h.z;
+		return z;
+	}
+	void switchEntryExit(const char* name, bool enable) override {
+		entryexits::setScriptEnabled(name, enable);
+	}
+	void setIntStat(int statId, int value) override {
+		if (statId >= 0 && statId < MAX_STATS) s_intStats[statId] = value;
+	}
+	int getIntStat(int statId) override {
+		return statId >= 0 && statId < MAX_STATS ? s_intStats[statId] : 0;
+	}
+	void setFloatStat(int statId, float value) override {
+		if (statId >= 0 && statId < MAX_STATS) s_floatStats[statId] = value;
+	}
+	float getFloatStat(int statId) override {
+		return statId >= 0 && statId < MAX_STATS ? s_floatStats[statId] : 0.0f;
+	}
 
+	// Cutscenes, Text, Audio & Blips
 	void loadCutscene(const char* name) override { cutscene::preloadOriginal(name); }
 	bool hasCutsceneLoaded() override { return cutscene::originalReady(); }
 	void startCutscene() override { cutscene::startOriginal(); }
@@ -251,6 +474,9 @@ public:
 		}
 		return 0;
 	}
+	bool doesBlipExist(int blipHandle) override {
+		return blipHandle >= 1 && blipHandle <= MAX_SCRIPT_BLIPS && s_blips[blipHandle - 1].used;
+	}
 	void removeBlip(int blipHandle) override {
 		if (blipHandle < 1 || blipHandle > MAX_SCRIPT_BLIPS) return;
 		s_blips[blipHandle - 1].used = false;
@@ -275,7 +501,13 @@ static DsHost s_host;
 bool init() {
 	shutdown();
 	for (int& c : s_cars) c = -1;
+	memset(s_peds, 0, sizeof s_peds);
+	memset(s_objs, 0, sizeof s_objs);
+	memset(s_pickups, 0, sizeof s_pickups);
+	memset(s_spheres, 0, sizeof s_spheres);
 	memset(s_blips, 0, sizeof s_blips);
+	memset(s_intStats, 0, sizeof s_intStats);
+	memset(s_floatStats, 0, sizeof s_floatStats);
 	s_text[0] = '\0';
 	s_textUntil = 0;
 	s_lastVbl = timing::vblanks();
@@ -283,9 +515,10 @@ bool init() {
 	s_vm.setHost(&s_host);
 	const bool ok = s_vm.openFile("game:/data/script/main.scm");
 	if (ok) {
+		s_vm.openScriptImg("game:/data/script/script.img");
 		const scm::Header& h = s_vm.header();
-		hud::log("scm: main.scm %u missions, %uK globals",
-		         h.numMissions, (unsigned)(h.globalBytes >> 10));
+		hud::log("scm: main.scm %u missions, %u streamed, %uK globals",
+		         h.numMissions, h.scriptImgEntries, (unsigned)(h.globalBytes >> 10));
 	} else {
 		hud::log("scm: main.scm unavailable");
 	}
@@ -298,6 +531,10 @@ void shutdown() {
 		s_blips[i].used = false;
 	}
 	for (int& c : s_cars) c = -1;
+	memset(s_peds, 0, sizeof s_peds);
+	memset(s_objs, 0, sizeof s_objs);
+	memset(s_pickups, 0, sizeof s_pickups);
+	memset(s_spheres, 0, sizeof s_spheres);
 	s_vm.shutdown();
 }
 
@@ -309,6 +546,37 @@ void update() {
 	s_lastVbl = vb;
 	const uint32_t dtMs = dv * 1000 / 60;
 	if (s_text[0] && (int32_t)(vb - s_textUntil) >= 0) s_text[0] = '\0';
+
+	// Advance script NPC walk goals
+	const float dtSec = (float)dv / 60.0f;
+	for (ScriptPed& p : s_peds) {
+		if (!p.used || !p.hasGoal || p.health <= 0) continue;
+		const float dx = p.gx - p.x, dy = p.gy - p.y;
+		const float d = sqrtf(dx * dx + dy * dy);
+		if (d < 0.4f) { p.hasGoal = false; continue; }
+		const float step = fminf(d, 3.0f * dtSec);
+		p.x += dx / d * step;
+		p.y += dy / d * step;
+		p.heading = atan2f(-dx, dy) * RAD_TO_DEG;
+	}
+
+	// Script pickup collection (health, armour, cash, weapons)
+	for (ScriptPickup& pk : s_pickups) {
+		if (!pk.used || pk.collected) continue;
+		const float dx = player::g.x - pk.x, dy = player::g.y - pk.y, dz = player::g.z - pk.z;
+		if (dx * dx + dy * dy < 1.6f * 1.6f && fabsf(dz) < 2.2f) {
+			pk.collected = true;
+			sfx::select_();
+			if (pk.modelId == 1240) player::g.health = player::g.maxHealth;
+			else if (pk.modelId == 1242) player::g.armour = player::g.maxArmour;
+			else if (pk.modelId == 1212) player::g.money += (pk.ammo > 0 ? pk.ammo : 100);
+			else {
+				const int wep = pickupModelToWeapon(pk.modelId);
+				if (wep > 0) player::giveWeapon(wep, pk.ammo > 0 ? pk.ammo : 30);
+			}
+		}
+	}
+
 	// Refresh car-attached blips
 	for (int i = 0; i < MAX_SCRIPT_BLIPS; i++) {
 		BlipSlot& b = s_blips[i];
@@ -322,6 +590,51 @@ void update() {
 	s_vm.update(dtMs, 128);
 }
 
+static void drawRing(float cx, float cy, float cz, float r, float h, u16 col, int alpha, int id) {
+	glPushMatrix();
+	glTranslatef(cx, cy, cz);
+	glDisable(GL_TEXTURE_2D);
+	glPolyFmt(POLY_ALPHA(alpha) | POLY_CULL_NONE | POLY_ID(id & 63));
+	glColor(col);
+	static constexpr int SEGS = 8;
+	glBegin(GL_QUADS);
+	for (int i = 0; i < SEGS; i++) {
+		const float a0 = (float)i * (6.2831853f / SEGS);
+		const float a1 = (float)(i + 1) * (6.2831853f / SEGS);
+		const float x0 = cosf(a0) * r, z0 = sinf(a0) * r;
+		const float x1 = cosf(a1) * r, z1 = sinf(a1) * r;
+		glVertex3v16(floattov16(x0), 0, floattov16(z0));
+		glVertex3v16(floattov16(x1), 0, floattov16(z1));
+		glVertex3v16(floattov16(x1), floattov16(h), floattov16(z1));
+		glVertex3v16(floattov16(x0), floattov16(h), floattov16(z0));
+	}
+	glEnd();
+	glEnable(GL_TEXTURE_2D);
+	glPopMatrix(1);
+}
+
+void drawWorldEffects(float ox, float oy, float oz) {
+	int id = 42;
+	// Red glowing GTA SA mission spheres/cylinders
+	for (const ScriptSphere& sp : s_spheres) {
+		if (!sp.used) continue;
+		const float dx = sp.x - ox, dy = sp.z - oz, dz = -(sp.y - oy);
+		if (dx * dx + dz * dz > 60.0f * 60.0f) continue;
+		const float r = sp.radius > 3.5f ? 3.5f : sp.radius;
+		drawRing(dx, dy, dz, r, 1.6f, RGB15(31, 4, 4), 16, id++);
+	}
+	// Glowing pickup beacons (gold/green spinning diamond ring)
+	for (const ScriptPickup& pk : s_pickups) {
+		if (!pk.used || pk.collected) continue;
+		const float dx = pk.x - ox, dy = pk.z - oz + 0.5f, dz = -(pk.y - oy);
+		if (dx * dx + dz * dz > 45.0f * 45.0f) continue;
+		const u16 col = pk.modelId == 1240 ? RGB15(31, 6, 6) :
+		                pk.modelId == 1242 ? RGB15(8, 22, 31) : RGB15(10, 31, 10);
+		drawRing(dx, dy, dz, 0.35f, 0.45f, col, 22, id++);
+	}
+	glPolyFmt(POLY_ALPHA(31) | POLY_CULL_BACK);
+}
+
 bool ready() { return s_vm.ready(); }
 scm::Vm& vm() { return s_vm; }
 scm::Host& host() { return s_host; }
@@ -330,10 +643,11 @@ const char* activeText() { return s_text[0] ? s_text : nullptr; }
 void statsLine(char* buf, int n) {
 	const scm::Stats& st = s_vm.stats();
 	const scm::Header& h = s_vm.header();
-	snprintf(buf, (size_t)n, "scm: rdy=%d msn=%u thr=%u ops=%lu pg=%lu/%lu unk=%lu(0x%04X)",
-	         s_vm.ready() ? 1 : 0, h.numMissions, st.activeThreads,
-	         (unsigned long)st.commandsExecuted, (unsigned long)st.pageHits,
-	         (unsigned long)st.pageMisses, (unsigned long)st.unknownOpcodes, st.lastUnknownOp);
+	snprintf(buf, (size_t)n, "scm: rdy=%d msn=%u img=%u thr=%u ops=%lu stub=%lu pg=%lu/%lu unk=%lu(0x%04X)",
+	         s_vm.ready() ? 1 : 0, h.numMissions, h.scriptImgEntries, st.activeThreads,
+	         (unsigned long)st.commandsExecuted, (unsigned long)st.stubbedOpcodes,
+	         (unsigned long)st.pageHits, (unsigned long)st.pageMisses,
+	         (unsigned long)st.unknownOpcodes, st.lastUnknownOp);
 }
 
 } // namespace scm_host

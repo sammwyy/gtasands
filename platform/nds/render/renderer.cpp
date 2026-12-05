@@ -11,6 +11,7 @@
 #include "game/pedmodel.h"
 #include "game/peds.h"
 #include "game/player.h"
+#include "game/scm_host.h"
 #include "game/timecycle.h"
 #include "game/trig.h"
 #include "game/vehicle.h"
@@ -152,6 +153,7 @@ void draw() {
 	// peds after the vehicles (their own polygon budget, nearest first)
 	if (world::area() == 0) peds::draw(pedView);
 	weaponmodel::drawEffects(px, py, vz, yaw, pitch);
+	scm_host::drawWorldEffects(px, py, vz);
 	entryexits::drawMarker(px, py, vz);
 
 	if (dbg::opts.ground || !world::ready()) {

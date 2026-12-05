@@ -19,6 +19,7 @@ bool init();
 void reset();
 bool unlockAll();
 bool unlocked();
+void setScriptEnabled(const char* name, bool enable);
 int count();
 int exteriorCount();
 bool update();
