@@ -267,6 +267,11 @@ void CMenuManager::switchToNewScreen(eMenuScreen screen) {
 		default: break;
 		}
 	}
+	if (m_nCurrentScreen == SCREEN_LOAD_GAME || m_nCurrentScreen == SCREEN_GAME_SAVE ||
+	    m_nCurrentScreen == SCREEN_DELETE_GAME) {
+		for (int i = 0; i < 8; i++)
+			m_Slots[i] = save::slotFilled(i + 1) ? eSlotState::SLOT_FILLED : eSlotState::SLOT_FREE;
+	}
 	if (m_nCurrentScreen == SCREEN_MAP && !leavingMap) {
 		m_mapX = player::g.x;
 		m_mapY = player::g.y;
@@ -466,11 +471,26 @@ void CMenuManager::processMenuOptions(int8_t lr, bool& cancel, bool accept) {
 		const int slot = m_nCurrentScreenItem;
 		m_SelectedSlot = slot - 1;
 		if (slot >= 1 && slot <= save::MAX_SLOTS) {
-			if (m_nCurrentScreen == SCREEN_LOAD_GAME || m_nCurrentScreen == SCREEN_LOAD_FIRST_SAVE) {
-				if (missions::loadSlot(slot)) {
+			if (m_nCurrentScreen == SCREEN_DELETE_GAME) {
+				if (save::removeSlot(slot)) {
+					m_Slots[slot - 1] = eSlotState::SLOT_FREE;
 					sfx::select_();
+				} else {
+					sfx::error();
+				}
+			} else if (m_nCurrentScreen == SCREEN_LOAD_GAME || m_nCurrentScreen == SCREEN_LOAD_FIRST_SAVE) {
+				if (m_bMainMenuSwitch) {
+					if (save::slotFilled(slot)) {
+						missions::setPendingLoadSlot(slot);
+						sfx::select_();
+						startNewGame();
+					} else {
+						sfx::error();
+					}
+				} else if (missions::loadSlot(slot)) {
+					sfx::select_();
+					chud::showBanner(chud::BANNER_MISSION_PASSED, "GAME LOADED", nullptr, 0, 0, 120);
 					m_bMenuActive = false;
-					if (m_bMainMenuSwitch) startNewGame();
 				} else {
 					sfx::error();
 				}
@@ -479,6 +499,8 @@ void CMenuManager::processMenuOptions(int8_t lr, bool& cancel, bool accept) {
 				sfx::select_();
 				chud::showBanner(chud::BANNER_MISSION_PASSED, "GAME SAVED", nullptr, 0, 0, 120);
 				m_bMenuActive = false;
+			} else {
+				sfx::error();
 			}
 		}
 		return;
@@ -963,6 +985,7 @@ void CMenuManager::drawStandardMenus(bool drawTitle) {
 		} else if (isSlot) {
 			item.m_X = 80;
 			font::setOrientation(ALIGN_LEFT);
+			static char s_classicSlot[8][40];
 			if (m_Slots[i - 1] == eSlotState::SLOT_FREE) {
 				char key[16];
 				snprintf(key, sizeof key, "FEM_SL%d", i);
@@ -970,6 +993,8 @@ void CMenuManager::drawStandardMenus(bool drawTitle) {
 				item.m_X = DEF_X;
 				displayText = TheText.get(key);
 				xOffset = StretchX(40.0f);
+			} else if (save::slotSummary(i, s_classicSlot[i - 1], sizeof s_classicSlot[0])) {
+				displayText = (const GxtChar*)s_classicSlot[i - 1];
 			}
 		} else {
 			displayText = TheText.get(item.m_szName);

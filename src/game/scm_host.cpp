@@ -11,6 +11,7 @@
 #include "game/entryexits.h"
 #include "game/hud/chud.h"
 #include "game/hud/radar.h"
+#include "game/peds.h"
 #include "game/player.h"
 #include "game/sfx.h"
 #include "game/text/gxt.h"
@@ -38,13 +39,15 @@ static constexpr int MAX_STATS = 256;
 
 struct BlipSlot {
 	bool used;
-	int carHandle; // 0 = fixed coord blip
+	int carHandle;  // >0 = attached to car
+	int charHandle; // >0 = attached to char
 	float x, y;
 	uint8_t r, g, b;
 };
 
 struct ScriptPed {
 	bool used;
+	int8_t worldPed; // real 3D ped index in peds.cpp (-1 if off-world/fallback)
 	int pedType, modelId;
 	float x, y, z, heading;
 	int health;
@@ -179,33 +182,59 @@ public:
 		}
 	}
 
-	// Script Characters (player = 1, script NPCs = 100..115)
+	// Script Characters (player = 1, script NPCs = 100..115 -> real 3D peds in peds.cpp!)
 	int createChar(int pedType, int modelId, float x, float y, float z) override {
 		for (int i = 0; i < MAX_SCRIPT_PEDS; i++) {
 			if (s_peds[i].used) continue;
-			s_peds[i] = { true, pedType, modelId, x, y, z, 0.0f, 100, 0, 0, false, 0, 0, 0 };
+			const int wp = world::area() == 0 ? peds::spawnScriptPed(modelId, x, y, z) : -1;
+			s_peds[i] = { true, (int8_t)wp, pedType, modelId, x, y, z, 0.0f, 100, 0, 0, false, 0, 0, 0 };
 			return 100 + i;
 		}
 		return 0;
 	}
 	void deleteChar(int handle) override {
-		if (handle >= 100 && handle < 100 + MAX_SCRIPT_PEDS) s_peds[handle - 100].used = false;
+		if (handle >= 100 && handle < 100 + MAX_SCRIPT_PEDS) {
+			ScriptPed& p = s_peds[handle - 100];
+			if (p.used && p.worldPed >= 0) peds::removeScriptPed(p.worldPed, false);
+			p.used = false;
+			p.worldPed = -1;
+		}
 	}
-	void releaseChar(int handle) override { deleteChar(handle); }
+	void releaseChar(int handle) override {
+		if (handle >= 100 && handle < 100 + MAX_SCRIPT_PEDS) {
+			ScriptPed& p = s_peds[handle - 100];
+			if (p.used && p.worldPed >= 0) peds::removeScriptPed(p.worldPed, true);
+			p.used = false;
+			p.worldPed = -1;
+		}
+	}
 	bool doesCharExist(int handle) override {
 		if (handle == 1) return true;
 		return handle >= 100 && handle < 100 + MAX_SCRIPT_PEDS && s_peds[handle - 100].used;
 	}
 	bool isCharDead(int handle) override {
 		if (handle == 1) return isPlayerDead();
-		if (handle >= 100 && handle < 100 + MAX_SCRIPT_PEDS)
-			return !s_peds[handle - 100].used || s_peds[handle - 100].health <= 0;
+		if (handle >= 100 && handle < 100 + MAX_SCRIPT_PEDS) {
+			ScriptPed& p = s_peds[handle - 100];
+			if (!p.used) return true;
+			float wx, wy, wz, wh, whp;
+			if (p.worldPed >= 0 && peds::getScriptPed(p.worldPed, wx, wy, wz, wh, whp)) {
+				p.health = (int)whp;
+				return whp <= 0.0f;
+			}
+			return p.health <= 0;
+		}
 		return true;
 	}
 	bool getCharPos(int handle, float& x, float& y, float& z) override {
 		if (handle == 1) { getPlayerPos(x, y, z); return true; }
 		if (handle >= 100 && handle < 100 + MAX_SCRIPT_PEDS && s_peds[handle - 100].used) {
-			const ScriptPed& p = s_peds[handle - 100];
+			ScriptPed& p = s_peds[handle - 100];
+			float wh, whp;
+			if (p.worldPed >= 0 && peds::getScriptPed(p.worldPed, p.x, p.y, p.z, wh, whp)) {
+				p.heading = wh * RAD_TO_DEG;
+				p.health = (int)whp;
+			}
 			x = p.x; y = p.y; z = p.z;
 			return true;
 		}
@@ -215,46 +244,89 @@ public:
 	void setCharPos(int handle, float x, float y, float z) override {
 		if (handle == 1) { setPlayerPos(x, y, z); return; }
 		if (handle >= 100 && handle < 100 + MAX_SCRIPT_PEDS && s_peds[handle - 100].used) {
-			s_peds[handle - 100].x = x; s_peds[handle - 100].y = y; s_peds[handle - 100].z = z;
+			ScriptPed& p = s_peds[handle - 100];
+			p.x = x; p.y = y; p.z = z;
+			if (p.worldPed >= 0) peds::setScriptPedPos(p.worldPed, x, y, z);
 		}
 	}
 	float getCharHeading(int handle) override {
 		if (handle == 1) return getPlayerHeading();
-		if (handle >= 100 && handle < 100 + MAX_SCRIPT_PEDS && s_peds[handle - 100].used)
-			return s_peds[handle - 100].heading;
+		if (handle >= 100 && handle < 100 + MAX_SCRIPT_PEDS && s_peds[handle - 100].used) {
+			ScriptPed& p = s_peds[handle - 100];
+			float wx, wy, wz, wh, whp;
+			if (p.worldPed >= 0 && peds::getScriptPed(p.worldPed, wx, wy, wz, wh, whp))
+				p.heading = wh * RAD_TO_DEG;
+			return p.heading;
+		}
 		return 0.0f;
 	}
 	void setCharHeading(int handle, float deg) override {
 		if (handle == 1) { setPlayerHeading(deg); return; }
-		if (handle >= 100 && handle < 100 + MAX_SCRIPT_PEDS && s_peds[handle - 100].used)
-			s_peds[handle - 100].heading = deg;
+		if (handle >= 100 && handle < 100 + MAX_SCRIPT_PEDS && s_peds[handle - 100].used) {
+			ScriptPed& p = s_peds[handle - 100];
+			p.heading = deg;
+			if (p.worldPed >= 0) peds::setScriptPedHeading(p.worldPed, deg * DEG_TO_RAD);
+		}
 	}
 	int getCharHealth(int handle) override {
 		if (handle == 1) return getPlayerHealth();
-		if (handle >= 100 && handle < 100 + MAX_SCRIPT_PEDS && s_peds[handle - 100].used)
-			return s_peds[handle - 100].health;
+		if (handle >= 100 && handle < 100 + MAX_SCRIPT_PEDS && s_peds[handle - 100].used) {
+			ScriptPed& p = s_peds[handle - 100];
+			float wx, wy, wz, wh, whp;
+			if (p.worldPed >= 0 && peds::getScriptPed(p.worldPed, wx, wy, wz, wh, whp))
+				p.health = (int)whp;
+			return p.health;
+		}
 		return 0;
 	}
 	void setCharHealth(int handle, int hp) override {
 		if (handle == 1) { setPlayerHealth(hp); return; }
-		if (handle >= 100 && handle < 100 + MAX_SCRIPT_PEDS && s_peds[handle - 100].used)
-			s_peds[handle - 100].health = hp;
+		if (handle >= 100 && handle < 100 + MAX_SCRIPT_PEDS && s_peds[handle - 100].used) {
+			ScriptPed& p = s_peds[handle - 100];
+			p.health = hp;
+			if (p.worldPed >= 0) peds::setScriptPedHealth(p.worldPed, (float)hp);
+		}
 	}
 	void giveCharWeapon(int handle, int wep, int ammo) override {
 		if (handle == 1) { giveWeapon(wep, ammo); return; }
 		if (handle >= 100 && handle < 100 + MAX_SCRIPT_PEDS && s_peds[handle - 100].used) {
-			s_peds[handle - 100].weapon = wep; s_peds[handle - 100].ammo = ammo;
+			ScriptPed& p = s_peds[handle - 100];
+			p.weapon = wep; p.ammo = ammo;
+			if (p.worldPed >= 0) peds::setScriptPedWeapon(p.worldPed, wep);
 		}
+	}
+	int getCharWeapon(int handle) override {
+		if (handle == 1) return player::g.weaponType;
+		if (handle >= 100 && handle < 100 + MAX_SCRIPT_PEDS && s_peds[handle - 100].used)
+			return s_peds[handle - 100].weapon;
+		return 0;
+	}
+	int getCharWeaponAmmo(int handle, int wep) override {
+		(void)wep;
+		if (handle == 1) return player::g.weapon.total;
+		if (handle >= 100 && handle < 100 + MAX_SCRIPT_PEDS && s_peds[handle - 100].used)
+			return s_peds[handle - 100].ammo;
+		return 0;
 	}
 	void taskGoToCoord(int handle, float x, float y, float z, int mode) override {
 		(void)mode;
 		if (handle >= 100 && handle < 100 + MAX_SCRIPT_PEDS && s_peds[handle - 100].used) {
-			s_peds[handle - 100].hasGoal = true;
-			s_peds[handle - 100].gx = x; s_peds[handle - 100].gy = y; s_peds[handle - 100].gz = z;
+			ScriptPed& p = s_peds[handle - 100];
+			p.hasGoal = true;
+			p.gx = x; p.gy = y; p.gz = z;
+			if (p.worldPed >= 0) peds::setScriptPedGoal(p.worldPed, x, y);
+		}
+	}
+	void taskKillChar(int handle, int targetHandle) override {
+		if (handle >= 100 && handle < 100 + MAX_SCRIPT_PEDS && s_peds[handle - 100].used && targetHandle == 1) {
+			if (s_peds[handle - 100].worldPed >= 0) peds::setScriptPedAttackPlayer(s_peds[handle - 100].worldPed);
 		}
 	}
 	void taskClear(int handle) override {
-		if (handle >= 100 && handle < 100 + MAX_SCRIPT_PEDS) s_peds[handle - 100].hasGoal = false;
+		if (handle >= 100 && handle < 100 + MAX_SCRIPT_PEDS) {
+			s_peds[handle - 100].hasGoal = false;
+			if (s_peds[handle - 100].worldPed >= 0) peds::clearScriptPedTasks(s_peds[handle - 100].worldPed);
+		}
 	}
 
 	// Vehicles
@@ -493,7 +565,7 @@ public:
 		(void)z; (void)sprite;
 		for (int i = 0; i < MAX_SCRIPT_BLIPS; i++) {
 			if (s_blips[i].used) continue;
-			s_blips[i] = { true, 0, x, y, 255, 220, 40 };
+			s_blips[i] = { true, 0, 0, x, y, 255, 220, 40 };
 			radar::setBlip(i, x, y, "", 255, 220, 40);
 			return i + 1;
 		}
@@ -504,11 +576,27 @@ public:
 		if (!getCarPos(carHandle, x, y, z)) return 0;
 		for (int i = 0; i < MAX_SCRIPT_BLIPS; i++) {
 			if (s_blips[i].used) continue;
-			s_blips[i] = { true, carHandle, x, y, 80, 180, 255 };
+			s_blips[i] = { true, carHandle, 0, x, y, 80, 180, 255 };
 			radar::setBlip(i, x, y, "", 80, 180, 255);
 			return i + 1;
 		}
 		return 0;
+	}
+	int addBlipForChar(int charHandle) override {
+		float x = 0, y = 0, z = 0;
+		if (!getCharPos(charHandle, x, y, z)) return 0;
+		for (int i = 0; i < MAX_SCRIPT_BLIPS; i++) {
+			if (s_blips[i].used) continue;
+			s_blips[i] = { true, 0, charHandle, x, y, 220, 50, 50 };
+			radar::setBlip(i, x, y, "", 220, 50, 50);
+			return i + 1;
+		}
+		return 0;
+	}
+	int addBlipForObject(int objHandle) override {
+		float x = 0, y = 0, z = 0;
+		if (!getObjectPos(objHandle, x, y, z)) return 0;
+		return addBlipForCoord(x, y, z, 0);
 	}
 	bool doesBlipExist(int blipHandle) override {
 		return blipHandle >= 1 && blipHandle <= MAX_SCRIPT_BLIPS && s_blips[blipHandle - 1].used;
@@ -636,12 +724,15 @@ void update() {
 		}
 	}
 
-	// Refresh car-attached blips
+	// Refresh car-attached and char-attached blips
 	for (int i = 0; i < MAX_SCRIPT_BLIPS; i++) {
 		BlipSlot& b = s_blips[i];
-		if (!b.used || !b.carHandle) continue;
+		if (!b.used) continue;
 		float x = 0, y = 0, z = 0;
-		if (s_host.getCarPos(b.carHandle, x, y, z)) {
+		if (b.carHandle && s_host.getCarPos(b.carHandle, x, y, z)) {
+			b.x = x; b.y = y;
+			radar::setBlip(i, x, y, "", b.r, b.g, b.b);
+		} else if (b.charHandle && s_host.getCharPos(b.charHandle, x, y, z)) {
 			b.x = x; b.y = y;
 			radar::setBlip(i, x, y, "", b.r, b.g, b.b);
 		}

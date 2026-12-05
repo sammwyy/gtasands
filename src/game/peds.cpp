@@ -84,6 +84,7 @@ struct Ped {
 	uint32_t needUntil, deathFrame;
 	uint16_t money;
 	uint8_t poseAge, surface;
+	bool scriptOwned;             // created by SCM mission script; never auto-despawned
 	const char* clip;             // one-shot reaction clip
 	const char* getup;            // the getup that follows the knock-down clip
 	cj::Motion mo;
@@ -1498,6 +1499,7 @@ static void countPeds() {
 
 // CPopulation::ManagePed
 static void manage(Ped& p) {
+	if (p.scriptOwned) return;
 	const float dx = p.x - player::g.x, dy = p.y - player::g.y, d2 = dx * dx + dy * dy;
 	if (p.task == TASK_DEAD || (p.health <= 0.0f && p.deathFrame)) {
 		const uint32_t age = s_frame - p.deathFrame;
@@ -1882,6 +1884,72 @@ void carjackEject(float x, float y, float z, bool isCopPed) {
 		p->thx = player::g.x; p->thy = player::g.y;
 		setTask(*p, TASK_FLEE, 480);
 	}
+}
+
+int spawnScriptPed(int modelId, float x, float y, float z) {
+	// If pool is full, free one non-script ped so mission actors always spawn
+	if ((int)s_pool.count() >= MAX) {
+		for (int i = 0; i < MAX; i++) {
+			Ped* o = pedAt(i);
+			if (o && !o->scriptOwned) { removePed(*o); break; }
+		}
+	}
+	const int idx = spawnNear(x, y, z, modelId > 0 ? modelId : -1);
+	if (idx < 0) return -1;
+	Ped* p = pedAt(idx);
+	if (!p) return -1;
+	p->scriptOwned = true;
+	p->x = x; p->y = y; p->z = z;
+	p->health = 100.0f;
+	setTask(*p, TASK_STAND, 600);
+	return idx;
+}
+
+void removeScriptPed(int idx, bool releaseOnly) {
+	Ped* p = pedAt(idx);
+	if (!p) return;
+	p->scriptOwned = false;
+	if (!releaseOnly) removePed(*p);
+}
+
+bool getScriptPed(int idx, float& x, float& y, float& z, float& heading, float& health) {
+	const Ped* p = pedAt(idx);
+	if (!p) return false;
+	x = p->x; y = p->y; z = p->z;
+	heading = p->heading;
+	health = p->health;
+	return true;
+}
+
+void setScriptPedPos(int idx, float x, float y, float z) {
+	if (Ped* p = pedAt(idx)) { p->x = x; p->y = y; p->z = z; }
+}
+
+void setScriptPedHeading(int idx, float heading) {
+	if (Ped* p = pedAt(idx)) p->heading = heading;
+}
+
+void setScriptPedHealth(int idx, float hp) {
+	if (Ped* p = pedAt(idx)) p->health = hp;
+}
+
+void setScriptPedWeapon(int idx, int weaponType) {
+	if (Ped* p = pedAt(idx)) p->weapon = (uint8_t)weaponType;
+}
+
+void setScriptPedGoal(int idx, float x, float y) {
+	if (Ped* p = pedAt(idx)) {
+		p->tx = x; p->ty = y;
+		setTask(*p, TASK_FOLLOW, 600);
+	}
+}
+
+void setScriptPedAttackPlayer(int idx) {
+	if (Ped* p = pedAt(idx)) startAttack(*p, TARGET_PLAYER);
+}
+
+void clearScriptPedTasks(int idx) {
+	if (Ped* p = pedAt(idx)) setTask(*p, TASK_STAND, 300);
 }
 
 void explosion(float x, float y, float z, float radius, float dmg) {

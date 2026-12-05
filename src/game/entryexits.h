@@ -20,6 +20,8 @@ void reset();
 bool unlockAll();
 bool unlocked();
 void setScriptEnabled(const char* name, bool enable);
+void exportSaveState(int16_t& outsideIdx, uint8_t on[64], uint8_t off[64]);
+void importSaveState(int16_t outsideIdx, const uint8_t on[64], const uint8_t off[64]);
 int count();
 int exteriorCount();
 bool update();

@@ -840,8 +840,19 @@ static void scmTest(int f) {
 	fprintf(out, "intro: tid=%d name=%s onMission=%ld %s\n",
 	        tid, tid >= 0 && vm.thread(tid) ? vm.thread(tid)->name : "?",
 	        (long)vm.globalInt(0x0664), sb);
-	// 3. Test Save/Load v4 multi-slot (slot 3) with all 13 weapons + SCM globals delta!
+	// 3. Real 3D script NPC spawn + blip + task + cleanup via scm_host
+	const int pedH = scm_host::host().createChar(4, 105, player::g.x + 3.0f, player::g.y + 2.0f, player::g.z);
+	const int pedBlip = scm_host::host().addBlipForChar(pedH);
+	scm_host::host().taskGoToCoord(pedH, player::g.x + 8.0f, player::g.y + 2.0f, player::g.z, 4);
+	fprintf(out, "scriptPed: h=%d exist=%d dead=%d blip=%d pedsLive=%d\n",
+	        pedH, scm_host::host().doesCharExist(pedH) ? 1 : 0,
+	        scm_host::host().isCharDead(pedH) ? 1 : 0, pedBlip, peds::count());
+	scm_host::host().removeBlip(pedBlip);
+	scm_host::host().deleteChar(pedH);
+	// 4. Test Save/Load/Delete v4 multi-slot (slot 1 & slot 3) with 13 weapons + SCM globals + delete!
 	player::giveAllWeapons();
+	player::g.money = 11111;
+	const bool saved1 = missions::saveSlot(1);
 	player::g.money = 77777;
 	player::setClock(19, 30);
 	const bool saved3 = missions::saveSlot(3);
@@ -849,11 +860,13 @@ static void scmTest(int f) {
 	player::g.money = 0;
 	vm.setGlobalInt(0x0664, 0);
 	const bool loaded3 = missions::loadSlot(3);
-	char sum[48] = {};
-	save::slotSummary(3, sum, sizeof sum);
-	fprintf(out, "saveV4: saved=%d loaded=%d money=%d clock=%u:%02u wep=%d onMission=%ld summary='%s' heapok=%d\n",
-	        saved3 ? 1 : 0, loaded3 ? 1 : 0, player::g.money, player::g_clockH, player::g_clockM,
-	        player::g.weaponType, (long)vm.globalInt(0x0664), sum, (int)mem::check());
+	const bool del3 = save::removeSlot(3);
+	char sum1[48] = {};
+	save::slotSummary(1, sum1, sizeof sum1);
+	fprintf(out, "saveV4: s1=%d s3=%d l3=%d money=%d clock=%u:%02u wep=%d onMission=%ld del3=%d f1=%d f3=%d sum1='%s' heapok=%d\n",
+	        saved1 ? 1 : 0, saved3 ? 1 : 0, loaded3 ? 1 : 0, player::g.money, player::g_clockH, player::g_clockM,
+	        player::g.weaponType, (long)vm.globalInt(0x0664), del3 ? 1 : 0,
+	        save::slotFilled(1) ? 1 : 0, save::slotFilled(3) ? 1 : 0, sum1, (int)mem::check());
 	vm.stopAllThreads();
 	fclose(out);
 }

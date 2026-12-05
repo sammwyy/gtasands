@@ -6,6 +6,7 @@
 #include "audio/aestream.h"
 #include "game/collision.h"
 #include "game/cutscene.h"
+#include "game/entryexits.h"
 #include "game/hud/chud.h"
 #include "game/hud/radar.h"
 #include "game/player.h"
@@ -27,6 +28,7 @@ static constexpr float HOUSE_X = 2495.33f, HOUSE_Y = -1689.183f;
 
 static uint8_t s_passed, s_objective;
 static bool s_ready, s_warping, s_active, s_failed, s_newGame;
+static int s_pendingLoadSlot = -1;
 static int s_bike = -1;
 static uint32_t s_retryAt, s_warpAt;
 static const cutscene::Shot FUNERAL[] = {
@@ -47,6 +49,7 @@ static bool saveToSlot(int slot) {
 	p.health = (uint16_t)(player::g.health > 0.0f ? player::g.health : 100.0f);
 	p.armour = (uint16_t)(player::g.armour > 0.0f ? player::g.armour : 0.0f);
 	p.wantedLevel = (uint8_t)player::g.wantedLevel;
+	entryexits::exportSaveState(p.outsideEntry, p.entryOn, p.entryOff);
 	player::exportWeapons(p.weaponType, p.weaponAmmo, p.equippedSlot);
 	// Snapshot non-zero SCM globals (prioritize $ONMISSION 0x0664, then scan all globals)
 	const scm::Vm& vm = scm_host::vm();
@@ -77,6 +80,7 @@ static void applyLoaded(const save::Progress& progress, bool applyPos) {
 		player::g.health = (float)progress.health;
 		player::g.armour = (float)progress.armour;
 		player::setWantedLevel(progress.wantedLevel);
+		entryexits::importSaveState(progress.outsideEntry, progress.entryOn, progress.entryOff);
 		player::importWeapons(progress.weaponType, progress.weaponAmmo, progress.equippedSlot);
 	}
 	if (progress.numGlobals && scm_host::ready()) {
@@ -100,6 +104,8 @@ bool loadSlot(int slot) {
 	hud::log("missions: loaded slot %d ($%ld)", slot, (long)p.money);
 	return true;
 }
+
+void setPendingLoadSlot(int slot) { s_pendingLoadSlot = slot; }
 
 static void celebratePassed(const char* sub, int cash, int respect) {
 	if (cash > 0) player::g.money += cash;
@@ -140,7 +146,9 @@ void init() {
 		return;
 	}
 	save::Progress progress{};
-	const save::ReadStatus status = save::read(progress);
+	const int loadIdx = s_pendingLoadSlot >= 1 && s_pendingLoadSlot <= save::MAX_SLOTS ? s_pendingLoadSlot : 0;
+	s_pendingLoadSlot = -1;
+	const save::ReadStatus status = save::read(progress, loadIdx);
 	if (status == save::ReadStatus::OK) {
 #ifdef GTASADS_QUICKTEST
 		applyLoaded(progress, false);

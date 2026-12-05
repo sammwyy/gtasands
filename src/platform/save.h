@@ -24,6 +24,9 @@ struct Progress {
 	uint16_t health, armour;
 	uint8_t wantedLevel;
 	uint8_t equippedSlot;
+	int16_t outsideEntry;
+	uint8_t entryOn[64];
+	uint8_t entryOff[64];
 	int16_t weaponType[NUM_WEAPON_SLOTS];
 	int16_t weaponAmmo[NUM_WEAPON_SLOTS];
 	uint16_t numGlobals;
@@ -33,6 +36,7 @@ struct Progress {
 enum class ReadStatus { MISSING, INVALID, OK };
 ReadStatus read(Progress& out, int slot = 0);
 bool write(const Progress& progress, int slot = 0);
+bool removeSlot(int slot);
 bool slotFilled(int slot);
 bool slotSummary(int slot, char* buf, int cap);
 

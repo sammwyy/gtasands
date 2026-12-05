@@ -152,9 +152,13 @@ struct Host {
 	virtual void setCharHealth(int handle, int hp) { if (handle == 1) setPlayerHealth(hp); }
 	virtual void giveCharWeapon(int handle, int wep, int ammo) { if (handle == 1) giveWeapon(wep, ammo); }
 	virtual void setCharWeapon(int handle, int wep) { if (handle == 1) setWeapon(wep); }
+	virtual int getCharWeapon(int handle) { (void)handle; return 0; }
+	virtual int getCharWeaponAmmo(int handle, int wep) { (void)handle; (void)wep; return 0; }
 	virtual void taskGoToCoord(int handle, float x, float y, float z, int mode) { (void)handle; (void)x; (void)y; (void)z; (void)mode; }
 	virtual void taskKillChar(int handle, int targetHandle) { (void)handle; (void)targetHandle; }
 	virtual void taskClear(int handle) { (void)handle; }
+	virtual int addBlipForChar(int charHandle) { (void)charHandle; return 0; }
+	virtual int addBlipForObject(int objHandle) { (void)objHandle; return 0; }
 
 	// Vehicles (returns script handle >= 1, or 0 on failure)
 	virtual int createCar(int modelId, float x, float y, float z) { (void)modelId; (void)x; (void)y; (void)z; return 0; }

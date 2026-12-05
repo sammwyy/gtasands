@@ -18,5 +18,6 @@ void drawFade();
 bool saveNow();
 bool saveSlot(int slot);
 bool loadSlot(int slot);
+void setPendingLoadSlot(int slot);
 
 }

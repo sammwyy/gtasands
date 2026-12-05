@@ -173,6 +173,18 @@ bool unlockAll() {
 	return true;
 }
 bool unlocked() { return s_unlocked; }
+void exportSaveState(int16_t& outsideIdx, uint8_t on[64], uint8_t off[64]) {
+	outsideIdx = (int16_t)s_outside;
+	memcpy(on, s_scriptOn, 64);
+	memcpy(off, s_scriptOff, 64);
+}
+void importSaveState(int16_t outsideIdx, const uint8_t on[64], const uint8_t off[64]) {
+	s_outside = outsideIdx >= 0 && outsideIdx < (int)s_count ? outsideIdx : -1;
+	memcpy(s_scriptOn, on, 64);
+	memcpy(s_scriptOff, off, 64);
+	s_anyScriptOn = false;
+	for (uint8_t b : s_scriptOn) if (b) { s_anyScriptOn = true; break; }
+}
 void setScriptEnabled(const char* name, bool enable) {
 	if (!s_entries || !name || !name[0]) return;
 	for (int i = 0; i < s_count && i < 512; i++) {

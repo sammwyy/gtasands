@@ -81,6 +81,17 @@ bool copNear(float x, float y, float r);
 // --- debug ---
 int count();
 int spawnNear(float x, float y, float z, int modelId = -1);   // a random / given model on the nearest path
+// Script-owned 3D mission NPCs (pinned against random despawn)
+int spawnScriptPed(int modelId, float x, float y, float z);
+void removeScriptPed(int idx, bool releaseOnly = false);
+bool getScriptPed(int idx, float& x, float& y, float& z, float& heading, float& health);
+void setScriptPedPos(int idx, float x, float y, float z);
+void setScriptPedHeading(int idx, float heading);
+void setScriptPedHealth(int idx, float hp);
+void setScriptPedWeapon(int idx, int weaponType);
+void setScriptPedGoal(int idx, float x, float y);
+void setScriptPedAttackPlayer(int idx);
+void clearScriptPedTasks(int idx);
 // Ejects a fleeing/hostile NPC driver beside a carjacked vehicle.
 void carjackEject(float x, float y, float z, bool isCop);
 void removeAll();

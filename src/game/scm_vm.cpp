@@ -1383,6 +1383,58 @@ int Vm::stepThread(Thread& t) {
 		collectParams(t, 2);
 		if (m_host) m_host->setCharWeapon(m_params[0].i, m_params[1].i);
 		return 0;
+	case 0x0470: // GET_CURRENT_CHAR_WEAPON char -> wep
+		collectParams(t, 1);
+		storeGlobalOrLocalInt(m_host ? m_host->getCharWeapon(m_params[0].i) : 0);
+		return 0;
+	case 0x041A: // GET_AMMO_IN_CHAR_WEAPON char wep -> ammo
+		collectParams(t, 2);
+		storeGlobalOrLocalInt(m_host ? m_host->getCharWeaponAmmo(m_params[0].i, m_params[1].i) : 0);
+		return 0;
+	case 0x0129: { // CREATE_CHAR_INSIDE_CAR car pedType modelId -> handle
+		collectParams(t, 3);
+		float x = 0, y = 0, z = 0;
+		if (m_host) m_host->getCarPos(m_params[0].i, x, y, z);
+		const int h = m_host ? m_host->createChar(m_params[1].i, m_params[2].i, x, y, z) : 0;
+		storeGlobalOrLocalInt(h);
+		return 0;
+	}
+	case 0x01C8: { // CREATE_CHAR_AS_PASSENGER car pedType modelId seat -> handle
+		collectParams(t, 4);
+		float x = 0, y = 0, z = 0;
+		if (m_host) m_host->getCarPos(m_params[0].i, x, y, z);
+		const int h = m_host ? m_host->createChar(m_params[1].i, m_params[2].i, x + 1.2f, y, z) : 0;
+		storeGlobalOrLocalInt(h);
+		return 0;
+	}
+	case 0x0187: { // ADD_BLIP_FOR_CHAR char -> blip
+		collectParams(t, 1);
+		const int b = m_host ? m_host->addBlipForChar(m_params[0].i) : 0;
+		storeGlobalOrLocalInt(b);
+		return 0;
+	}
+	case 0x0188: { // ADD_BLIP_FOR_OBJECT obj -> blip
+		collectParams(t, 1);
+		const int b = m_host ? m_host->addBlipForObject(m_params[0].i) : 0;
+		storeGlobalOrLocalInt(b);
+		return 0;
+	}
+	case 0x05CB: // TASK_ENTER_CAR_AS_DRIVER char car time
+		collectParams(t, 3);
+		if (m_host && m_params[0].i == 1) m_host->warpPlayerIntoCar(m_params[1].i);
+		return 0;
+	case 0x05CA: // TASK_ENTER_CAR_AS_PASSENGER char car time seat
+		collectParams(t, 4);
+		return 0;
+	case 0x05CD: // TASK_LEAVE_CAR char car
+		collectParams(t, 2);
+		return 0;
+	case 0x05D1: // TASK_CAR_DRIVE_TO_COORD char car x y z speed mode model style
+		collectParams(t, 9);
+		return 0;
+	case 0x00A7: // CAR_GOTO_COORDINATES car x y z
+		collectParams(t, 4);
+		return 0;
 	case 0x00D9: // STORE_CAR_CHAR_IS_IN char -> car
 	case 0x03C0: // STORE_CAR_CHAR_IS_IN_NO_SAVE char -> car
 		collectParams(t, 1);
@@ -1992,11 +2044,6 @@ int Vm::stepThread(Thread& t) {
 		collectParams(t, 1);
 		const int b = m_host ? m_host->addBlipForCar(m_params[0].i) : 0;
 		storeGlobalOrLocalInt(b);
-		return 0;
-	}
-	case 0x0187: { // ADD_BLIP_FOR_CHAR char -> handle
-		collectParams(t, 1);
-		storeGlobalOrLocalInt(0);
 		return 0;
 	}
 	case 0x0164: // REMOVE_BLIP handle

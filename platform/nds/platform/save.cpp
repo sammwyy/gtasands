@@ -51,6 +51,10 @@ struct RecordV4 {
 	uint8_t area, clockH, clockM, clockDay;
 	uint8_t clockMonth, wantedLevel, equippedSlot, pad0;
 	uint16_t health, armour;
+	int16_t outsideEntry;
+	uint16_t pad2;
+	uint8_t entryOn[64];
+	uint8_t entryOff[64];
 	int16_t weaponType[NUM_WEAPON_SLOTS];
 	int16_t weaponAmmo[NUM_WEAPON_SLOTS];
 	uint16_t numGlobals;
@@ -156,6 +160,9 @@ ReadStatus read(Progress& out, int slot) {
 		out.equippedSlot = r.equippedSlot < NUM_WEAPON_SLOTS ? r.equippedSlot : 0;
 		out.health = r.health ? r.health : 100;
 		out.armour = r.armour;
+		out.outsideEntry = r.outsideEntry;
+		memcpy(out.entryOn, r.entryOn, 64);
+		memcpy(out.entryOff, r.entryOff, 64);
 		memcpy(out.weaponType, r.weaponType, sizeof out.weaponType);
 		memcpy(out.weaponAmmo, r.weaponAmmo, sizeof out.weaponAmmo);
 		out.numGlobals = r.numGlobals;
@@ -185,6 +192,9 @@ bool write(const Progress& progress, int slot) {
 	r.equippedSlot = progress.equippedSlot < NUM_WEAPON_SLOTS ? progress.equippedSlot : 0;
 	r.health = progress.health;
 	r.armour = progress.armour;
+	r.outsideEntry = progress.outsideEntry;
+	memcpy(r.entryOn, progress.entryOn, 64);
+	memcpy(r.entryOff, progress.entryOff, 64);
 	memcpy(r.weaponType, progress.weaponType, sizeof r.weaponType);
 	memcpy(r.weaponAmmo, progress.weaponAmmo, sizeof r.weaponAmmo);
 	const uint16_t ng = progress.numGlobals < MAX_SAVED_GLOBALS ? progress.numGlobals : (uint16_t)MAX_SAVED_GLOBALS;
@@ -199,6 +209,16 @@ bool write(const Progress& progress, int slot) {
 	const bool ok = fwrite(&r, sizeof r, 1, file) == 1 && fflush(file) == 0;
 	fclose(file);
 	return ok;
+}
+
+bool removeSlot(int slot) {
+	if (slot < 1 || slot > MAX_SLOTS) return false;
+	char p1[48], p2[48];
+	snprintf(p1, sizeof p1, "sd:/gtasads_slot%d.dat", slot);
+	snprintf(p2, sizeof p2, "fat:/gtasads_slot%d.dat", slot);
+	const bool r1 = remove(p1) == 0;
+	const bool r2 = remove(p2) == 0;
+	return r1 || r2;
 }
 
 bool slotFilled(int slot) {
