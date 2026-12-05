@@ -1589,7 +1589,8 @@ void update() {
 	s_stepAcc += (dbg::opts.fixedStep ? dv : 1) * (uint32_t)dbg::opts.simSpeedQ;
 	uint32_t steps = s_stepAcc / 4;
 	s_stepAcc %= 4;
-	if (steps > MAX_STEPS) steps = MAX_STEPS;
+	const uint32_t stepCap = s_carTask == CT_DRIVE ? 2 : MAX_STEPS;
+	if (steps > stepCap) steps = stepCap;
 	for (uint32_t i = 0; i < steps; i++) {
 		// Y on foot (not mid-jump / punch): CTaskComplexEnterCarAsDriver
 		if (s_carTask == CT_NONE && s_action == ACT_NONE && pad::raw().enterExitJustDown && g.health > 0.0f) tryEnter();

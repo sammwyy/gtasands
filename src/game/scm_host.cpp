@@ -43,7 +43,10 @@ static bool s_controlOn = true;
 class DsHost final : public scm::Host {
 public:
 	void* allocBytes(size_t bytes) override {
-		return bytes ? mem::alloc(bytes, mem::TAG_WORLD) : nullptr;
+		if (!bytes) return nullptr;
+		void* p = mem::alloc(bytes, mem::TAG_WORLD);
+		if (!p && world::releaseRam((uint32_t)bytes)) p = mem::alloc(bytes, mem::TAG_WORLD);
+		return p;
 	}
 	void freeBytes(void* p) override { mem::free(p); }
 	void log(const char* msg) override { hud::log("scm: %s", msg); }

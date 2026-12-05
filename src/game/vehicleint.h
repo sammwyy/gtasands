@@ -68,6 +68,7 @@ struct Car {
 	q speedFwd;
 	// body spheres (model space) for the map / other vehicles
 	uint8_t numSph;
+	uint8_t sphTick;
 	V sph[NUM_SPH];
 	q sphR[NUM_SPH];
 	// driver input

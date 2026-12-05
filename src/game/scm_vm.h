@@ -17,7 +17,11 @@ constexpr int MAX_LOCAL_VARS = 32;
 constexpr int MAX_TIMERS = 2;
 constexpr int MAX_MISSIONS = 200;
 constexpr int PAGE_SIZE = 4096;
-constexpr int PAGE_COUNT = 8;        // 32 KB paged bytecode cache
+#ifdef GTASADS_DSI
+constexpr int PAGE_COUNT = 8;        // 32 KB paged bytecode cache on DSi
+#else
+constexpr int PAGE_COUNT = 4;        // 16 KB paged bytecode cache on DS / host
+#endif
 constexpr int MAX_PARAMS = 16;
 
 // GTA SA eScriptParameterType (RunningScript.h)
@@ -234,6 +238,7 @@ private:
 	};
 
 	bool allocStorage(uint32_t globalBytes, bool needPages);
+	bool ensureStorage();
 	bool parseHeader();
 	bool readBytes(uint32_t off, void* dst, uint32_t len);
 	uint8_t readU8(Thread& t);

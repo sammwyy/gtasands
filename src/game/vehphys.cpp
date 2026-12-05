@@ -665,22 +665,34 @@ static void processSuspension(Car& c, V cw, V* cp) {
 
 // ---- body spheres vs the map (ApplyCollisionAlt, static entity) + push-out ------------
 static void collideWorld(Car& c) {
+	const int nSph = c.numSph;
+	if (!nSph) return;
 	V cw = rot(c, c.com);
-	for (int s = 0; s < c.numSph; s++) {
-		const V rel = rot(c, c.sph[s]);
+	const int64_t mv2 = fx::dot48(c.move, c.move), tw2 = fx::dot48(c.turn, c.turn);
+	const bool slow = c.numContact >= 3 && c.up.z > F(0.7) &&
+	                  mv2 < (int64_t)F(0.015) * F(0.015) && tw2 < (int64_t)F(0.008) * F(0.008);
+	const int rr0 = (c.sphTick * 2) % nSph;
+	const int rr1 = (rr0 + 1) % nSph;
+	c.sphTick++;
+	V rels[NUM_SPH];
+	uint16_t tested = 0;
+	bool hitAny = false;
+	auto testSphere = [&](int s, const V& rel) {
+		tested |= (uint16_t)(1u << s);
 		int32_t wc[3], disp[3];
 		cuOf(c, rel, wc);
 		uint8_t surf;
-		if (!col::sphereContactCu(wc, c.sphR[s] >> 17, disp, surf)) continue;
+		if (!col::sphereContactCu(wc, c.sphR[s] >> 17, disp, surf)) return;
 		V n = { fromCu(disp[0]), fromCu(disp[1]), fromCu(disp[2]) };
 		const V D = n;
-		if (!normalise(n)) continue;
+		if (!normalise(n)) return;
+		hitAny = true;
 		const V push = D * F(0.9);
 		for (int k = 0; k < 3; k++) c.pos[k] += push[k];
 		const V p = rel - n * c.sphR[s] - push;
 		const V vp = speedAt(c, p, cw);
 		const q vn = dot(vp, n);
-		if (vn >= 0) continue;
+		if (vn >= 0) return;
 		const V d = p - cw;
 		const q j = mul(mul(-(ONE + ELASTICITY), vn), massRel(c, d, n));
 		applyForce(c, n * j, p, cw);
@@ -695,6 +707,20 @@ static void collideWorld(Car& c) {
 			c.impactJ = j;
 			c.impactRel = p + push;
 		}
+	};
+	for (int s = 0; s < nSph; s++) {
+		rels[s] = rot(c, c.sph[s]);
+		const bool rr = s == rr0 || s == rr1;
+		if (slow) {
+			if (!rr) continue;
+		} else if (!rr && dot(rels[s], c.move) < -F(0.05)) {
+			continue;
+		}
+		testSphere(s, rels[s]);
+	}
+	if (hitAny) {
+		for (int s = 0; s < nSph; s++)
+			if (!(tested & (1u << s))) testSphere(s, rels[s]);
 	}
 }
 

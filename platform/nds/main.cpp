@@ -1,3 +1,4 @@
+#include <math.h>
 #include <nds.h>
 #include <stdlib.h>
 
@@ -176,7 +177,21 @@ int main() {
 					s_state = AppState::LOADING;
 				}
 				if (!scene) peddata::update(player::g.x, player::g.y);
-				col::update(player::g.x, player::g.y, player::g.z);        // collision near list + streaming
+				float colX = player::g.x, colY = player::g.y, colZ = player::g.z;
+				if (!scene && player::driving()) {
+					if (const veh::Vehicle* cv = veh::get(player::vehicleId())) {
+						float lx = cv->moveSpeed[0] * 12.5f, ly = cv->moveSpeed[1] * 12.5f;
+						const float l2 = lx * lx + ly * ly;
+						if (l2 > 100.0f) {
+							const float inv = 10.0f / sqrtf(l2);
+							lx *= inv; ly *= inv;
+						}
+						colX = cv->pos[0] + lx;
+						colY = cv->pos[1] + ly;
+						colZ = cv->pos[2];
+					}
+				}
+				col::update(colX, colY, colZ);        // collision near list + streaming
 				if (!scene && !missions::busy()) {
 					const u32 pt = timing::ticks();
 					player::update();

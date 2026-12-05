@@ -93,6 +93,21 @@ void Vm::shutdown() {
 	memset(m_threads, 0, sizeof m_threads);
 }
 
+bool Vm::ensureStorage() {
+	if (m_globals && (m_memBuf || m_pageMem)) return true;
+	const uint32_t gBytes = m_hdr.globalBytes ? m_hdr.globalBytes : m_globalBytes;
+	if (!allocStorage(gBytes, m_file != nullptr)) return false;
+	if (m_file && m_hdr.valid) {
+		if (fseek(m_file, 0, SEEK_SET) == 0) {
+			const size_t n = fread(m_globals, 1, m_globalBytes, m_file);
+			if (n < m_globalBytes) memset(m_globals + n, 0, m_globalBytes - n);
+		}
+	} else if (m_memBuf && m_hdr.valid && m_hdr.globalBytes <= m_memSize) {
+		memcpy(m_globals, m_memBuf, m_hdr.globalBytes);
+	}
+	return true;
+}
+
 bool Vm::readBytes(uint32_t off, void* dst, uint32_t len) {
 	if (len == 0) return true;
 	if (m_memBuf) {
@@ -100,7 +115,10 @@ bool Vm::readBytes(uint32_t off, void* dst, uint32_t len) {
 		memcpy(dst, m_memBuf + off, len);
 		return true;
 	}
-	if (!m_file || !m_pageMem || off >= m_hdr.fileSize) return false;
+	if (!m_file || off >= m_hdr.fileSize) return false;
+	if (!m_pageMem) {
+		return fseek(m_file, (long)off, SEEK_SET) == 0 && fread(dst, 1, len, m_file) == len;
+	}
 	uint8_t* out = (uint8_t*)dst;
 	while (len > 0) {
 		const uint32_t blk = off / PAGE_SIZE;
@@ -217,22 +235,9 @@ bool Vm::openFile(const char* path) {
 	if (sz < 64) { shutdown(); return false; }
 	m_hdr.fileSize = (uint32_t)sz;
 
-	// Peek seg1 size (global var space size) before allocating storage.
-	uint8_t h[8];
-	if (fseek(m_file, 0, SEEK_SET) != 0 || fread(h, 1, 8, m_file) != 8 ||
-	    h[0] != 2 || h[1] != 0 || h[2] != 1 || h[7] != 's') {
-		shutdown();
-		return false;
-	}
-	const uint32_t globalBytes = le32(h + 3);
-	if (!allocStorage(globalBytes, true)) { shutdown(); return false; }
+	// Parse header directly from file; globals + page cache allocate lazily when a thread starts.
 	if (!parseHeader()) { shutdown(); return false; }
-
-	// Copy initial global variable values from seg0[0..globalBytes] (CTheScripts::Load)
-	if (fseek(m_file, 0, SEEK_SET) == 0) {
-		const size_t n = fread(m_globals, 1, m_globalBytes, m_file);
-		if (n < m_globalBytes) memset(m_globals + n, 0, m_globalBytes - n);
-	}
+	m_globalBytes = m_hdr.globalBytes;
 	m_ready = true;
 	return true;
 }
@@ -585,7 +590,7 @@ void Vm::readNewThreadParams(Thread& src, Thread& dst) {
 // --- Thread Lifecycle -------------------------------------------------------
 
 int Vm::startThread(uint32_t entryIp, uint32_t baseIp, const char* name, bool isMission) {
-	if (!m_ready || entryIp >= m_hdr.fileSize) return -1;
+	if (!m_ready || entryIp >= m_hdr.fileSize || !ensureStorage()) return -1;
 	for (int i = 0; i < MAX_THREADS; i++) {
 		if (!m_threads[i].active) {
 			Thread& t = m_threads[i];

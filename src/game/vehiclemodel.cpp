@@ -342,6 +342,7 @@ static bool compilePart(Model& m, Part& p, const mdl::Geometry& geo, int e) {
 	const u32 n = dl.finish();
 	if (!n) return false;
 	p.list = (u32*)mem::alloc(n * 4, mem::TAG_MODEL);
+	if (!p.list && world::releaseRam(n * 4 + 4096)) p.list = (u32*)mem::alloc(n * 4, mem::TAG_MODEL);
 	if (!p.list) return false;
 	memcpy(p.list, buf, n * 4);
 	gx::flushList(p.list);
@@ -380,8 +381,9 @@ static LoadResult startLoad(Model& m) {
 	// into it too) is not a broken model: it failed the vehicle outright,
 	// so spawns and traffic cars vanished at random. Try again shortly.
 	m.blob = pack.load(de, mem::TAG_MODEL);
-	if (!m.blob && world::releaseRam(de.size)) m.blob = pack.load(de, mem::TAG_MODEL);
+	if (!m.blob && world::releaseRam(de.size + 16384)) m.blob = pack.load(de, mem::TAG_MODEL);
 	mdl::Model* view = m.blob ? mdl::load(m.blob) : nullptr;
+	if (m.blob && !view && world::releaseRam(16384)) view = mdl::load(m.blob);
 	m.view = view;
 	if (!view) {
 		mem::free(m.blob);

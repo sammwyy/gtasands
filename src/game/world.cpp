@@ -1474,52 +1474,57 @@ void draw(const DrawView& v) {
 	                   maxBudget : 2048 - 32 - v.pedReserve;
 	uint16_t drawn = 0, dropped = 0;
 	glStoreMatrix(VIEW_SLOT);
-	for (int tier = 3; tier >= 0; tier--)
-	for (int pass = 0; pass < 2; pass++)
-	for (int i = 0; i < s_numVis; i++) {
-		const Vis& vi = s_vis[i];
-		if (vi.key / 16384 != tier) continue;
-		const Inst& in = *vi.inst;
-		const bool lod = (in.lodSwitch & 0x8000) != 0;
-		if (lod != (pass == 1)) continue;
-		if (lod && in.linkedModel != NONE && hdDrawnFor(in)) continue;
-		Slot& s = s_slots[vi.slot];
-		const uint16_t hd = lod && in.linkedModel < s_hdr.numModels ? s_slotOf[in.linkedModel] : NONE;
-		const bool fallback = hd != NONE && s_slots[hd].state == SLOT_READY;
-		// backface culling removes roughly half of a closed model; a model that
-		// was not on screen last frame only comes in with room to spare, so the
-		// set at the edge of the budget does not flip every frame
-		const bool budgetOk = vi.inside ? (polys < budget - 64) :
-		                      (polys + s.tris / 2 + (vi.wasDrawn ? 0 : fallback ? 96 : NEW_MARGIN) <= budget &&
-		                       polys + s.tris <= 2048 - 64);
-		if (!budgetOk) {
-			dropped++;
-			if (vi.wasDrawn) s_stats.budgetPops++;
-			continue;
-		}
-		s.lastUse = s_frame;
-		const int e = s.scaleExp;
-		MATRIX_RESTORE = VIEW_SLOT;
-		if (&in == s_door && s_doorAngle != 0.0f) {
-			const int32_t cs = cosLerp((int)(s_doorAngle * (32768.0f / 360.0f)));
-			const int32_t sn = sinLerp((int)(s_doorAngle * (32768.0f / 360.0f)));
-			for (int k = 0; k < 3; k++) {
-				const int32_t x = in.m[k * 3], z = in.m[k * 3 + 2];
-				MATRIX_MULT4x3 = ((x * cs + z * sn) >> 12) * (1 << e);
-				MATRIX_MULT4x3 = (s32)in.m[k * 3 + 1] * (1 << e);
-				MATRIX_MULT4x3 = ((z * cs - x * sn) >> 12) * (1 << e);
+	int tierStart = 0;
+	for (int tier = 3; tier >= 0 && tierStart < s_numVis; tier--) {
+		int tierEnd = tierStart;
+		while (tierEnd < s_numVis && (s_vis[tierEnd].key >> 14) == tier) tierEnd++;
+		if (tierEnd == tierStart) continue;
+		for (int pass = 0; pass < 2; pass++)
+		for (int i = tierStart; i < tierEnd; i++) {
+			const Vis& vi = s_vis[i];
+			const Inst& in = *vi.inst;
+			const bool lod = (in.lodSwitch & 0x8000) != 0;
+			if (lod != (pass == 1)) continue;
+			if (lod && in.linkedModel != NONE && hdDrawnFor(in)) continue;
+			Slot& s = s_slots[vi.slot];
+			const uint16_t hd = lod && in.linkedModel < s_hdr.numModels ? s_slotOf[in.linkedModel] : NONE;
+			const bool fallback = hd != NONE && s_slots[hd].state == SLOT_READY;
+			// backface culling removes roughly half of a closed model; a model that
+			// was not on screen last frame only comes in with room to spare, so the
+			// set at the edge of the budget does not flip every frame
+			const bool budgetOk = vi.inside ? (polys < budget - 64) :
+			                      (polys + s.tris / 2 + (vi.wasDrawn ? 0 : fallback ? 96 : NEW_MARGIN) <= budget &&
+			                       polys + s.tris <= 2048 - 64);
+			if (!budgetOk) {
+				dropped++;
+				if (vi.wasDrawn) s_stats.budgetPops++;
+				continue;
 			}
-		} else {
-			for (int k = 0; k < 9; k++) MATRIX_MULT4x3 = (s32)in.m[k] * (1 << e);
+			s.lastUse = s_frame;
+			const int e = s.scaleExp;
+			MATRIX_RESTORE = VIEW_SLOT;
+			if (&in == s_door && s_doorAngle != 0.0f) {
+				const int32_t cs = cosLerp((int)(s_doorAngle * (32768.0f / 360.0f)));
+				const int32_t sn = sinLerp((int)(s_doorAngle * (32768.0f / 360.0f)));
+				for (int k = 0; k < 3; k++) {
+					const int32_t x = in.m[k * 3], z = in.m[k * 3 + 2];
+					MATRIX_MULT4x3 = ((x * cs + z * sn) >> 12) * (1 << e);
+					MATRIX_MULT4x3 = (s32)in.m[k * 3 + 1] * (1 << e);
+					MATRIX_MULT4x3 = ((z * cs - x * sn) >> 12) * (1 << e);
+				}
+			} else {
+				for (int k = 0; k < 9; k++) MATRIX_MULT4x3 = (s32)in.m[k] * (1 << e);
+			}
+			MATRIX_MULT4x3 = in.pos[0] - ox;
+			MATRIX_MULT4x3 = in.pos[2] - oz;
+			MATRIX_MULT4x3 = oy - in.pos[1];
+			gx::callList(s.list);
+			markDrawn(vi.inst);
+			if (!lod && in.linkedModel != NONE) markHdDrawn(in);
+			drawn++;
+			glGetInt(GL_GET_POLYGON_RAM_COUNT, &polys);
 		}
-		MATRIX_MULT4x3 = in.pos[0] - ox;
-		MATRIX_MULT4x3 = in.pos[2] - oz;
-		MATRIX_MULT4x3 = oy - in.pos[1];
-		gx::callList(s.list);
-		markDrawn(vi.inst);
-		if (!lod && in.linkedModel != NONE) markHdDrawn(in);
-		drawn++;
-		glGetInt(GL_GET_POLYGON_RAM_COUNT, &polys);
+		tierStart = tierEnd;
 	}
 	MATRIX_RESTORE = VIEW_SLOT;
 	// the lists wrote the texture registers behind libnds' back: leave both in
