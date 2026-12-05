@@ -1246,8 +1246,10 @@ void update(float x, float y) {
 	s_stats.sectorUs = timing::usSince(sectorT0);
 #endif
 	// after a suspend (pause menu) the visible set is rebuilt with a bigger
-	// budget for a moment instead of trickling back in over ~10 s
-	stream(s_boost ? UPDATE_US * 3 : UPDATE_US, 2);
+	// budget for a moment instead of trickling back in over ~10 s; while
+	// driving, cap GX compiles to 1/frame to avoid streaming hitches
+	const bool fastDrive = player::driving();
+	stream(s_boost ? UPDATE_US * 3 : (fastDrive ? UPDATE_US / 2 : UPDATE_US), fastDrive ? 1 : 2);
 	if (s_boost) s_boost--;
 	s_stats.updateUs = timing::usSince(t0);
 }
@@ -1425,7 +1427,17 @@ bool releaseRam(uint32_t bytes) {
 	if (!ready()) return false;
 	bool freed = false;
 	while (mem::stats(mem::REGION_STREAM).largestFree < bytes + 64) {
-		const int slot = lruSlot();   // never one drawn this or last frame
+		int slot = lruSlot();   // prefer undrawn slots first
+		if (slot < 0) {
+			// Fallback: evict the largest ready map display list so critical vehicle/ped allocations never OOM
+			uint32_t bestBytes = 0;
+			for (int i = 0; i < WORLD_MODEL_SLOTS; i++) {
+				if (s_slots[i].state == SLOT_READY && s_slots[i].listBytes > bestBytes) {
+					bestBytes = s_slots[i].listBytes;
+					slot = i;
+				}
+			}
+		}
 		if (slot < 0) break;
 		freeSlot(s_slots[slot]);
 		freed = true;

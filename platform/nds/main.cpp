@@ -205,7 +205,20 @@ int main() {
 				}
 				weather::update(player::g.x, player::g.y, player::g.z);     // CWeather::Update
 				timecycle::update(player::g.x, player::g.y, player::g.z);   // CTimeCycle::Update
-				world::update(player::g.x, player::g.y);                    // sectors + model streaming
+				float worldX = player::g.x, worldY = player::g.y;
+				if (!scene && player::driving()) {
+					if (const veh::Vehicle* cv = veh::get(player::vehicleId())) {
+						float wx = cv->moveSpeed[0] * 30.0f, wy = cv->moveSpeed[1] * 30.0f; // ~0.6s sector prefetch lead
+						const float w2 = wx * wx + wy * wy;
+						if (w2 > 35.0f * 35.0f) {
+							const float inv = 35.0f / sqrtf(w2);
+							wx *= inv; wy *= inv;
+						}
+						worldX = cv->pos[0] + wx;
+						worldY = cv->pos[1] + wy;
+					}
+				}
+				world::update(worldX, worldY);                    // velocity-led sectors + model streaming
 				if (!scene && world::area() == 0) veh::update();             // vehicle models, timers, audio
 				const u32 vb = timing::vblanks();
 				if (!scene && world::area() == 0) peds::update(s_pedVbl ? (int)(vb - s_pedVbl) : 1); // CPopulation + ped tasks

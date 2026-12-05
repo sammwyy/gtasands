@@ -69,6 +69,10 @@ struct Car {
 	// body spheres (model space) for the map / other vehicles
 	uint8_t numSph;
 	uint8_t sphTick;
+	uint8_t wheelPlaneValid[4];
+	int32_t wheelPlaneP[4][3];
+	int16_t wheelPlaneN[4][3];
+	uint8_t wheelPlaneSurf[4];
 	V sph[NUM_SPH];
 	q sphR[NUM_SPH];
 	// driver input

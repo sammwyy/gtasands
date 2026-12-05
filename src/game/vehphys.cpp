@@ -608,6 +608,7 @@ static void wheelPair(Car& c, int l, int r, q steer, bool canSteer, const V* cs,
 
 // ---- suspension lines vs the map, springs ----------------------------------------------
 static void castWheels(Car& c) {
+	const bool flatVel = fx::abs(c.move.z) < F(0.05) && c.up.z > F(0.8);
 	for (int i = 0; i < 4; i++) {
 		V ls = c.lineStart[i], le = c.lineEnd[i];
 		if (c.v.burst & (1u << i)) le.z += mul(c.wheelR[i == vehmdl::WHEEL_FL || i == vehmdl::WHEEL_FR ? 0 : 1], F(0.4));
@@ -616,7 +617,39 @@ static void castWheels(Car& c) {
 		cuOf(c, a, wa);
 		cuOf(c, b, wb);
 		col::HitCu h;
-		if (col::castSegmentCu(wa, wb, h) && h.n[2] > 410) {
+		bool gotHit = false;
+		// Per-wheel ground plane cache: on alternating steps (30 Hz full BVH refresh per wheel),
+		// analytically intersect the cached road plane when within 1.5 m on flat ground.
+		if (flatVel && c.wheelPlaneValid[i] && ((c.sphTick + i) & 1) && c.wheelPlaneN[i][2] > 3700) {
+			const int32_t* P = c.wheelPlaneP[i];
+			const int16_t* N = c.wheelPlaneN[i];
+			const int32_t dx = wa[0] > P[0] ? wa[0] - P[0] : P[0] - wa[0];
+			const int32_t dy = wa[1] > P[1] ? wa[1] - P[1] : P[1] - wa[1];
+			if (dx + dy < 192) {
+				const int64_t num = (int64_t)(P[0] - wa[0]) * N[0] + (int64_t)(P[1] - wa[1]) * N[1] + (int64_t)(P[2] - wa[2]) * N[2];
+				const int64_t den = (int64_t)(wb[0] - wa[0]) * N[0] + (int64_t)(wb[1] - wa[1]) * N[1] + (int64_t)(wb[2] - wa[2]) * N[2];
+				if (den < -16 && num <= 0 && num > den) {
+					h.t = (int32_t)((num << 16) / den);
+					h.n[0] = N[0]; h.n[1] = N[1]; h.n[2] = N[2];
+					h.surface = c.wheelPlaneSurf[i];
+					gotHit = true;
+				}
+			}
+		}
+		if (!gotHit) {
+			if (col::castSegmentCu(wa, wb, h) && h.n[2] > 410) {
+				gotHit = true;
+				c.wheelPlaneValid[i] = 1;
+				for (int k = 0; k < 3; k++) {
+					c.wheelPlaneP[i][k] = h.p[k];
+					c.wheelPlaneN[i][k] = (int16_t)h.n[k];
+				}
+				c.wheelPlaneSurf[i] = h.surface;
+			} else {
+				c.wheelPlaneValid[i] = 0;
+			}
+		}
+		if (gotHit) {
 			const q t = h.t << 8;
 			c.frac[i] = t;
 			c.contactRel[i] = a + (b - a) * t;
